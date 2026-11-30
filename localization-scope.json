@@ -1,0 +1,8 @@
+{
+  "_comment": "Help books Autodesk publishes in English only. German navigation nodes in these books are expected to open the English topic; they are checked for working links but not compared across languages.",
+  "EnglishOnlyBooks": [
+    "AutoCAD-AutoLISP",
+    "AutoCAD-AutoLISP-Reference",
+    "AutoCAD-AutoLISP-Tutorials"
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "_comment": "Languages to validate. ApprovedTranslationsReviewed=false keeps approved-translation mismatches as review items until a linguist has signed off the TestData file. EnglishOnlyBooks (optional, per target) adds books that are English-only in that language on top of localization-scope.json. Add a target to support a new language; set Enabled=false to skip it by default. Override at run time with LANGUAGES=DEU,ITA (or LANGUAGES=all).",
+  "BaseUrl": "https://help.autodesk.com/",
+  "Product": "ACD",
+  "Year": "2027",
+  "Source": { "Code": "ENU", "Culture": "en", "Name": "English", "NativeName": "English (US)", "TranslatorCode": "en" },
+  "Targets": [
+    { "Code": "DEU", "Culture": "de", "Name": "German",  "NativeName": "Deutsch",  "TranslatorCode": "de", "ExpectedTranslations": "TestData/de-DE.json", "ApprovedTranslationsReviewed": true,  "Enabled": true },
+    { "Code": "ITA", "Culture": "it", "Name": "Italian", "NativeName": "Italiano", "TranslatorCode": "it", "ExpectedTranslations": "TestData/it-IT.json", "ApprovedTranslationsReviewed": false, "Enabled": true }
+  ]
+}

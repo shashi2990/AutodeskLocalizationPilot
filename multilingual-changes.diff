@@ -1,0 +1,2307 @@
+diff --git a/AutodeskLocalizationPilot.csproj b/AutodeskLocalizationPilot.csproj
+index 8d0dff2..da10bc9 100644
+--- a/AutodeskLocalizationPilot.csproj
++++ b/AutodeskLocalizationPilot.csproj
+@@ -10,5 +10,5 @@
+ <PackageReference Include="OpenCvSharp4" Version="4.11.0.20250507" />
+ <PackageReference Include="OpenCvSharp4.runtime.win" Version="4.11.0.20250507" />
+ </ItemGroup>
+-<ItemGroup><None Update="TestData\**\*" CopyToOutputDirectory="PreserveNewest" /><None Update="allureConfig.json" CopyToOutputDirectory="PreserveNewest" /><None Update="ui-layout-config.json" CopyToOutputDirectory="PreserveNewest" /><None Update="localization-scope.json" CopyToOutputDirectory="PreserveNewest" /></ItemGroup>
++<ItemGroup><None Update="TestData\**\*" CopyToOutputDirectory="PreserveNewest" /><None Update="allureConfig.json" CopyToOutputDirectory="PreserveNewest" /><None Update="ui-layout-config.json" CopyToOutputDirectory="PreserveNewest" /><None Update="localization-scope.json" CopyToOutputDirectory="PreserveNewest" /><None Update="languages.json" CopyToOutputDirectory="PreserveNewest" /></ItemGroup>
+ </Project>
+diff --git a/MULTILINGUAL.md b/MULTILINGUAL.md
+new file mode 100644
+index 0000000..5949943
+--- /dev/null
++++ b/MULTILINGUAL.md
+@@ -0,0 +1,110 @@
++# Multilingual localization testing
++
++The framework validates any help language against English. The languages to check are data in `languages.json`. The code doesn't change per language.
++
++Currently configured: **German (DEU)** and **Italian (ITA)**.
++
++## How it runs
++
++`LocalizationPilotTests` is an NUnit fixture that runs **once per target language** (via `[TestFixtureSource]`). Each language gets:
++
++- its own browser session: English homepage → switch to the target through the site's language selector (by its locale code, e.g. `data-item-value="ITA"`) → capture → compare;
++- the same 17 section tests (Navigation, Footer, Hyperlinks, Images, Pages: …), shown as `LocalizationPilotTests(ITA).Hyperlinks` etc.;
++- its own output folder: `LocalizationArtifacts/<run timestamp>/<CODE>/`, with language-named files (`english.json`, `italian.json`, `italian-navigation.json`, `italian-images.json`, `italian.png`, `generated-translations-it.json`, …);
++- its own group in Allure: results are named `LocalizationPilotTests(ITA)…`, and each carries the label `locale = ITA (Italian)`.
++
++German output keeps its previous file names (`german.json`, `german-navigation.json`, …), now inside `.../<run>/DEU/`.
++
++## Commands (PowerShell, from the project folder)
++
++```powershell
++dotnet build
++
++# Unit tests only (no browser)
++dotnet test --filter "TestCategory!=Live"
++
++# All enabled languages (DEU and ITA)
++dotnet test --logger "console;verbosity=detailed"
++
++# One language
++$env:LANGUAGES = 'ITA'; dotnet test --logger "console;verbosity=detailed"
++$env:LANGUAGES = 'DEU'; dotnet test --logger "console;verbosity=detailed"
++
++# Several, or every configured language (including Enabled=false)
++$env:LANGUAGES = 'DEU,ITA'
++$env:LANGUAGES = 'all'
++
++# Quick run: 25 topic pages per language instead of all ~2,900
++$env:TOPIC_PAGE_LIMIT = '25'
++
++# Optional machine-translation reference (Azure Translator; uses each language's TranslatorCode)
++$env:AZURE_TRANSLATOR_KEY = '<key>'; $env:AZURE_TRANSLATOR_REGION = '<region>'
++
++# Clear environment overrides
++Remove-Item Env:LANGUAGES, Env:TOPIC_PAGE_LIMIT -ErrorAction SilentlyContinue
++```
++
++Allure, one report for all languages (grouped by language under Suites):
++
++```powershell
++Remove-Item -Recurse -Force bin\Debug\net10.0\allure-results -ErrorAction SilentlyContinue
++dotnet test
++cd bin\Debug\net10.0
++allure generate allure-results --clean -o allure-report
++allure open allure-report
++```
++
++A separate report per language: run with `$env:LANGUAGES='ITA'` into a clean `allure-results`, then `allure generate allure-results --clean -o allure-report-ITA`. Repeat for each language.
++
++Filtering by language with NUnit categories also works: `dotnet test --filter "TestCategory=ITA"`.
++
++## Adding a language (e.g. French)
++
++1. Add a target to `languages.json`. `Code` is the help site's locale code (the `data-item-value` in its language menu: CHS, CHT, CSY, DEU, ESP, FRA, HUN, ITA, JPN, KOR, PLK, PTB, RUS). `NativeName` is the label in that menu. `Culture` is the page's `html lang`. `TranslatorCode` is the Azure Translator code.
++   ```json
++   { "Code": "FRA", "Culture": "fr", "Name": "French", "NativeName": "Français", "TranslatorCode": "fr",
++     "ExpectedTranslations": "TestData/fr-FR.json", "Enabled": true }
++   ```
++2. Optionally add `TestData/fr-FR.json` with approved translations (English → French). Leave `"ApprovedTranslationsReviewed": false` until a linguist has signed the file off; until then, mismatches are listed but don't fail.
++   If some help books are English-only in French but not in other languages, add them to that language: `"EnglishOnlyBooks": ["Some-Book"]`. The shared list stays in `localization-scope.json`.
++3. If the language's footer URLs use a locale segment other than `<culture>` / `<culture>-<culture>` (for example `fr-ca`), add it to `FooterAudit.LocaleSegments`.
++4. Run `$env:LANGUAGES='FRA'; $env:TOPIC_PAGE_LIMIT='25'; dotnet test`.
++
++## Expected vs actual translations
++
++- `TestData/<culture>.json` holds **approved** translations: `{ "English text": "translated text" }`. Keys starting with `_` are comments.
++- Each approved string is found on the target page by its approved text first, then by structure (navigation ID, link, position). The match is exact: whitespace is normalized, but letter case and spelling must match.
++  - `APPROVED_MATCH`: correct.
++  - `MISSING_TRANSLATION`: still in English. **Fails** the Translation section.
++  - `INCORRECT_TRANSLATION`: different text. **Fails** the Translation section.
++  - `APPROVED_NOT_FOUND_REVIEW`: the string isn't on the page. Review only.
++  - The failures above apply only when the language has `"ApprovedTranslationsReviewed": true` (German). For Italian it is `false` until the file is signed off, so mismatches show as review items.
++  - A configured file that is missing or isn't valid JSON is reported as a check, and doesn't stop the run.
++- All other strings are compared against the machine-translation reference (if configured), or flagged when identical to English. These are review only and never fail.
++- `TestData/it-IT.json` was seeded on 2026-11-30 from the live Italian site. Once an Italian linguist has confirmed it, set `"ApprovedTranslationsReviewed": true` for ITA in `languages.json`. `TestData/de-DE.json` matches the live German site.
++
++## Images (new for all languages)
++
++`Images` (homepage) and `Pages_Images` (every crawled page):
++
++- Images are paired by DOM position, then by file name with the locale folder ignored. They are never paired by index, so an extra image doesn't shift the rest.
++- **FAIL:** a visible image that loads in English but not in the target language; English alt text with no target alt text.
++- **REVIEW:**
++  - alt text identical to English;
++  - the target page shows an image from the English folder (`/ENU/`), which may contain text to translate;
++  - an image broken in both languages, broken but hidden, or with no English counterpart.
++- If image capture itself fails, it's reported as a failed `Images` check and the other sections still run.
++
++## Compatibility notes for the existing German automation
++
++- The test class is renamed `GermanPilotTests` → `LocalizationPilotTests`. Filters naming the old class need `FullyQualifiedName~LocalizationPilotTests` (German only: `$env:LANGUAGES='DEU'` or `--filter "TestCategory=DEU"`).
++- German checks and pass/fail rules are unchanged. New for German as well: the `Images` / `Pages_Images` sections, and the approved-translation check using the existing `TestData/de-DE.json` (all 4 entries match the live site).
++- Report fields renamed to neutral names: `ExpectedGerman` → `ExpectedTranslation`, `ActualGerman` → `ActualTranslation`, `GermanPath`/`GermanText`/`GermanUrl` → `TargetPath`/`TargetText`/`TargetUrl` (CSV/JSON column headers change accordingly). Navigation category `LINK_BROKEN_IN_GERMAN` → `LINK_BROKEN_IN_TARGET`, `LINK_BROKEN_IN_ENGLISH` → `LINK_BROKEN_IN_SOURCE`.
++- `HelpPage.OpenEnglish()` / `SwitchToGerman()` still work (marked obsolete; use `OpenSource()` / `SwitchTo(locale)`).
++- The language switch now opens the selector by its component (`[data-athena-component='LanguageSelector']`) and picks the option by locale code (`data-item-value`). The old text-based lookup remains as a fallback.
++- Status and check names `UNMATCHED_GERMAN_REVIEW` → `UNMATCHED_TARGET_REVIEW`, and `EXTRA_GERMAN_ELEMENT` → `EXTRA_TARGET_ELEMENT`.
++- Locale detection in URLs also recognises a locale at the end of a path or before `?` (e.g. `/view/ACD/2027/ENU?x`). It only treats the help site's own codes (ENU, DEU, ITA, FRA, …) as locales.
++- If no language is selected (all `Enabled=false`, or an empty `LANGUAGES`), discovery fails with a clear message instead of a green run with no tests.
++- If `languages.json` is missing, the framework runs English → German only, as before.
++- Output moves from `LocalizationArtifacts/<run>/` to `LocalizationArtifacts/<run>/<CODE>/`.
++- Each language repeats the English capture and the page crawl: a full run with two languages takes about twice as long.
+diff --git a/Pages/HelpPage.cs b/Pages/HelpPage.cs
+index ca59761..ca973b6 100644
+--- a/Pages/HelpPage.cs
++++ b/Pages/HelpPage.cs
+@@ -6,24 +6,40 @@ using System.IO;
+ using System.Linq;
+ using System.Collections.Generic;
+ using NUnit.Framework;
++using AutodeskLocalizationPilot.Utilities;
+ 
+ namespace AutodeskLocalizationPilot.Pages;
+ 
+-public sealed class HelpPage(IWebDriver driver)
++public sealed class HelpPage
+ {
++    private readonly IWebDriver driver;
++    private readonly LanguageSettings settings;
++
++    public HelpPage(IWebDriver driver) : this(driver, LanguageSettings.Default) { }
++
++    public HelpPage(IWebDriver driver, LanguageSettings settings)
++    {
++        this.driver = driver;
++        this.settings = settings;
++    }
++
++    /// <summary>English homepage of the configured product/year (kept for the German-only callers).</summary>
+     public const string EnglishUrl =
+         "https://help.autodesk.com/view/ACD/2027/ENU/";
+ 
+     // ==========================================
+-    // 1. Open English Help Page
++    // 1. Open the source-language Help Page
+     // ==========================================
+ 
+-    public void OpenEnglish()
++    public void OpenSource()
+     {
+-        driver.Navigate().GoToUrl(EnglishUrl);
++        driver.Navigate().GoToUrl(settings.HomeUrl(settings.Source));
+         WaitReady();
+     }
+ 
++    [Obsolete("Use OpenSource(); kept for backward compatibility.")]
++    public void OpenEnglish() => OpenSource();
++
+     public void WaitReady()
+     {
+         var wait = NewWait(TimeSpan.FromSeconds(30));
+@@ -39,83 +55,99 @@ public sealed class HelpPage(IWebDriver driver)
+     }
+ 
+     // ==========================================
+-    // 2. Switch English to German Using UI
++    // 2. Switch to a target language using the site's own language selector
+     // ==========================================
+ 
+-    public void SwitchToGerman()
++    [Obsolete("Use SwitchTo(locale); kept for backward compatibility.")]
++    public void SwitchToGerman() =>
++        SwitchTo(settings.Targets.FirstOrDefault(t => t.Code == "DEU") ?? LanguageSettings.Default.Targets[0]);
++
++    public void SwitchTo(LocaleInfo target)
+     {
+         var wait = NewWait(TimeSpan.FromSeconds(30));
+ 
+-        // Remember something from the English page so we can tell when it has really
++        // Remember something from the source page so we can tell when it has really
+         // been replaced. A URL change alone is not enough: a single-page app can update
+         // the address before it swaps the content.
+-        var englishLang = Script(driver, "return document.documentElement.lang || ''") ?? "";
+-        var englishMarker = driver.FindElements(By.CssSelector(TreeAnchorSelector))
++        var sourceLang = Script(driver, "return document.documentElement.lang || ''") ?? "";
++        var sourceMarker = driver.FindElements(By.CssSelector(TreeAnchorSelector))
+             .FirstOrDefault();
+-        var englishMarkerText = englishMarker == null ? "" : SafeText(englishMarker);
++        var sourceMarkerText = sourceMarker == null ? "" : SafeText(sourceMarker);
+         // Navigation labels, not the whole body: the header label and opened dropdown
+         // change body text immediately on click, before the content is actually swapped.
+-        var englishToc = TocLabels(driver);
++        var sourceToc = TocLabels(driver);
+ 
+-        // Find the actual English language control.
+-        wait.Message = "English (US) language control not found.";
++        // Open the language selector (its label is the current language's native name).
++        wait.Message = $"Language control showing '{settings.Source.NativeName}' not found.";
+         var languageControl = wait.Until(d =>
+-            d.FindElements(By.XPath(
+-                "//*[self::div or self::button or " +
+-                "self::a or self::span]" +
+-                "[normalize-space(.)='English (US)']"))
+-            .Where(e => e.Displayed && e.Enabled)
+-            .OrderBy(e => e.FindElements(By.XPath(".//*")).Count)
+-            .FirstOrDefault())!;
++        {
++            var trigger = d.FindElements(By.CssSelector("[data-athena-component='LanguageSelector'] .ui-dropdown__trigger"))
++                .Where(e => e.Displayed && e.Enabled).ToList();
++            if (trigger.Count > 0) return trigger[0];
++            // Original German-pilot lookup: the element showing the source language's name.
++            return d.FindElements(By.XPath(
++                    "//*[self::div or self::button or self::a or self::span]" +
++                    $"[normalize-space(.)={XPathLiteral(settings.Source.NativeName)}]"))
++                .Where(e => e.Displayed && e.Enabled)
++                .OrderBy(e => e.FindElements(By.XPath(".//*")).Count)
++                .FirstOrDefault();
++        })!;
+ 
+         Click(languageControl);
+ 
+-        // Find the German option (only displayed elements, so the closed menu is ignored).
+-        wait.Message = "German option not found after opening language menu.";
+-        var germanOption = wait.Until(d =>
+-            d.FindElements(By.XPath(
+-                "//*[self::a or self::button or " +
+-                "self::div or self::span or self::li]" +
+-                "[contains(normalize-space(.),'Deutsch') " +
+-                "or contains(normalize-space(.),'German')]"))
+-            .Where(e => e.Displayed && e.Enabled)
+-            .OrderBy(e => e.FindElements(By.XPath(".//*")).Count)
+-            .FirstOrDefault())!;
+-
+-        Click(germanOption);
+-
+-        // Confirm the German URL.
+-        wait.Message = "URL did not switch to /ACD/2027/DEU/.";
+-        wait.Until(d =>
+-            d.Url.Contains(
+-                "/ACD/2027/DEU/",
+-                StringComparison.OrdinalIgnoreCase));
+-
+-        // Confirm the German content, not just the German URL.
++        // Pick the option by the site's locale code (data-item-value="ITA"); fall back to its native name.
++        wait.Message = $"{target.Name} option ({target.Code} / '{target.NativeName}') not found after opening the language menu.";
++        var option = wait.Until(d =>
++        {
++            // Preferred: the option carrying the site's locale code. Fallback: any element containing the native name.
++            var byCode = d.FindElements(By.CssSelector($"[data-athena-component='LanguageSelector'] [data-item-value='{target.Code}']"))
++                .Where(e => e.Displayed && e.Enabled).ToList();
++            if (byCode.Count > 0) return byCode[0];
++            return d.FindElements(By.XPath(
++                    "//*[self::a or self::button or self::div or self::span or self::li]" +
++                    $"[contains(normalize-space(.),{XPathLiteral(target.NativeName)}) or contains(normalize-space(.),{XPathLiteral(target.Name)})]"))
++                .Where(e => e.Displayed && e.Enabled)
++                .OrderBy(e => e.FindElements(By.XPath(".//*")).Count)
++                .FirstOrDefault();
++        })!;
++
++        Click(option);
++
++        // Confirm the target URL.
++        var segment = $"/{settings.Product}/{settings.Year}/{target.Code}/";
++        wait.Message = $"URL did not switch to {segment}.";
++        wait.Until(d => d.Url.Contains(segment, StringComparison.OrdinalIgnoreCase));
++
++        // Confirm the target content, not just the target URL.
+         var contentWait = NewWait(TimeSpan.FromSeconds(40));
+-        contentWait.Message = "URL switched to DEU but the English page content was never replaced " +
+-            "(html lang did not become 'de', the English navigation stayed attached and unchanged, " +
++        contentWait.Message = $"URL switched to {target.Code} but the {settings.Source.Name} page content was never replaced " +
++            $"(html lang did not become '{target.Culture}', the navigation stayed attached and unchanged, " +
+             "and the navigation labels did not change).";
+         contentWait.Until(d =>
+         {
+             var lang = Script(d, "return document.documentElement.lang || ''") ?? "";
+-            if (lang.StartsWith("de", StringComparison.OrdinalIgnoreCase) &&
+-                !englishLang.StartsWith("de", StringComparison.OrdinalIgnoreCase))
++            if (lang.StartsWith(target.Culture, StringComparison.OrdinalIgnoreCase) &&
++                !sourceLang.StartsWith(target.Culture, StringComparison.OrdinalIgnoreCase))
+                 return true;
+             // The site may not localize the lang attribute: fall back to evidence that
+-            // the English DOM was replaced or its text changed.
+-            if (englishMarker != null && IsStale(englishMarker))
++            // the source DOM was replaced or its text changed.
++            if (sourceMarker != null && IsStale(sourceMarker))
+                 return true;
+-            if (englishMarker != null && !string.IsNullOrWhiteSpace(englishMarkerText) &&
+-                SafeText(englishMarker) != englishMarkerText)
++            if (sourceMarker != null && !string.IsNullOrWhiteSpace(sourceMarkerText) &&
++                SafeText(sourceMarker) != sourceMarkerText)
+                 return true;
+             var toc = TocLabels(d);
+-            return englishToc.Length > 0 && toc.Length > 0 && toc != englishToc;
++            return sourceToc.Length > 0 && toc.Length > 0 && toc != sourceToc;
+         });
+ 
+         WaitReady();
+     }
+ 
++    private static string XPathLiteral(string value) =>
++        !value.Contains('\'') ? $"'{value}'" :
++        !value.Contains('"') ? $"\"{value}\"" :
++        "concat('" + value.Replace("'", "',\"'\",'") + "')";
++
+     internal const string TreeAnchorSelector = "li.node-tree-item[role='treeitem'][data-id] > a";
+ 
+     private WebDriverWait NewWait(TimeSpan timeout)
+diff --git a/README.md b/README.md
+index b5a0868..d9b64d2 100644
+--- a/README.md
++++ b/README.md
+@@ -1,4 +1,6 @@
+-# Autodesk AutoCAD 2027 German localization automation — revised pilot
++# Autodesk AutoCAD 2027 localization automation (German, Italian, …)
++
++Multilingual setup, commands and how to add a language: see `MULTILINGUAL.md`.
+ 
+ ## Requirements
+ - Windows, Chrome, .NET 10 SDK
+@@ -19,7 +21,7 @@ Each area is reported as its own test (see `STRICT_CI_POLICY.md`). A full run co
+ 1. Open ENU using Selenium, wait until visible text nodes appear, capture screenshot and JSON DOM audit.
+ 2. Extract every visible leaf text node on the main document and deduplicate it for translation.
+ 3. Send all extracted strings in bounded batches to Azure Translator (English → German), if credentials are configured.
+-4. Click the actual website language selector and wait for DEU URL.
++4. Click the actual website language selector and wait for the target-language URL (DEU, ITA, …).
+ 5. Capture German strings, screenshot, clipping and overflow metrics.
+ 6. Compare each English string against its machine-translated German candidate. Exact same-path, exact elsewhere, English remains, and missing/different are reported separately. Exact matching is not a semantic translation verdict.
+ 7. Save CSV, JSON, screenshots, raw visual diff, and Allure attachments.
+diff --git a/STRICT_CI_POLICY.md b/STRICT_CI_POLICY.md
+index cbf3d55..11a2e6e 100644
+--- a/STRICT_CI_POLICY.md
++++ b/STRICT_CI_POLICY.md
+@@ -1,6 +1,6 @@
+ # CI failure policy
+ 
+-`GermanPilotTests` captures the English and German pages **once** (in `[OneTimeSetUp]`), then reports each validation area as its own test. A failure in one area (for example Hyperlinks) shows only that test as failed; the other areas still show as passed. Each test carries its own evidence in Allure, plus the overall summary.
++`LocalizationPilotTests` runs once per target language in `languages.json` (German and Italian; see `MULTILINGUAL.md`). For each language it captures the English and target pages **once** (in `[OneTimeSetUp]`), then reports each validation area as its own test. A failure in one area (for example Hyperlinks) shows only that test as failed; the other areas still show as passed. Each test carries its own evidence in Allure, plus the overall summary.
+ 
+ | Order | Test | Checks |
+ |---|---|---|
+@@ -11,14 +11,18 @@
+ | 5 | `UI_Layout` | UI layout scan complete, findings new in DEU |
+ | 6 | `Text_Clipping` | Clipping new in German |
+ | 7 | `Hyperlinks` | Confirmed hyperlink failures |
+-| 8 | `Translation_Review` | Report only, never fails |
++| 8 | `Translation_Review` | Approved translations (`TestData/<culture>.json`) missing or incorrect; machine-translation comparison is review only |
+ | 9 | `Header_Tabs_And_Menus` | Every header tab/dropdown (e.g. Quick References / Schnellreferenzen) opens and closes; same items in both languages, German labels present, same targets; every menu page loads in both languages |
+ | 10 | `Pages_Availability` | Every topic page from the navigation tree and every menu page loads in ENU and DEU; German page not redirected to English; every page could be checked |
+ | 11 | `Pages_Cross_Language_Layout` | `LayoutAudit` FAILs on any page |
+ | 12 | `Pages_UI_Layout` | UI scan complete on every page; no UI findings new in German |
+ | 13 | `Pages_Clipping_And_Overflow` | No clipping new in German, no horizontal overflow, on any page |
+ | 14 | `Pages_Hyperlinks` | Every link on every page: wrong-locale links, help-server 404s and browser-confirmed broken links fail |
+-| 15 | `Pages_Translation_Review` | Strings identical to English on German pages; report only, never fails |
++| 15 | `Pages_Translation_Review` | Strings identical to English on target pages; report only, never fails |
++| 16 | `Images` | Homepage image loads in English but not in the target language; English alt text with no target alt text |
++| 17 | `Pages_Images` | The same for every crawled page (each broken image URL reported once, with its pages) |
++
++In the rows below, "German"/"DEU" stands for whichever target language is being tested.
+ 
+ `Navigation_Menu` also checks the topic link behind **every** navigation node in both languages (HTTP): a German node linking to `/ENU/`, or a German topic that fails while the English one works, fails.
+ 
+diff --git a/TestData/it-IT.json b/TestData/it-IT.json
+new file mode 100644
+index 0000000..843fb24
+--- /dev/null
++++ b/TestData/it-IT.json
+@@ -0,0 +1,13 @@
++{
++  "_comment": "Approved English -> Italian strings. A mismatch fails the Translation section. Seeded on 2026-11-30 from the live Italian AutoCAD 2027 help: have an Italian linguist confirm these before relying on them.",
++  "Getting Started": "Informazioni introduttive",
++  "Installation": "Installazione",
++  "Resources": "Risorse",
++  "Downloads": "Download",
++  "Quick References": "Riferimenti rapidi",
++  "What's New in AutoCAD": "Novità di AutoCAD",
++  "AutoCAD User's Guide": "Manuale dell'utente di AutoCAD",
++  "Release Notes": "Note di rilascio",
++  "Privacy Statement": "Informativa sulla privacy",
++  "Legal Notices & Trademarks": "Note legali e Marchi registrati"
++}
+diff --git a/Tests/CoverageUnitTests.cs b/Tests/CoverageUnitTests.cs
+index c1a40f0..be8dce8 100644
+--- a/Tests/CoverageUnitTests.cs
++++ b/Tests/CoverageUnitTests.cs
+@@ -66,7 +66,7 @@ public sealed class CoverageUnitTests
+         Assert.Multiple(() =>
+         {
+             Assert.That(results["ok"], Is.EqualTo("LINK_OK"));
+-            Assert.That(results["de404"], Is.EqualTo("LINK_BROKEN_IN_GERMAN"));
++            Assert.That(results["de404"], Is.EqualTo("LINK_BROKEN_IN_TARGET"));
+             Assert.That(results["wrong"], Is.EqualTo("LINK_WRONG_LOCALE"));
+         });
+     }
+@@ -78,7 +78,7 @@ public sealed class CoverageUnitTests
+                          Node("folder", ""), Node("b", "/cloudhelp/2027/ENU/B/files/b.htm") };
+         var de = new[] { Node("a", "/cloudhelp/2027/DEU/B/files/a.htm") };
+         var targets = PagePairAudit.TopicTargets(en, de, Origin);
+-        Assert.That(targets.Select(t => t.GermanUrl), Is.EqualTo(new[]
++        Assert.That(targets.Select(t => t.TargetUrl), Is.EqualTo(new[]
+         {
+             "https://help.autodesk.com/cloudhelp/2027/DEU/B/files/a.htm",
+             "https://help.autodesk.com/cloudhelp/2027/DEU/B/files/b.htm" // localized fallback
+@@ -104,7 +104,7 @@ public sealed class CoverageUnitTests
+     [Test]
+     public void GermanPageMissingFailsAvailability()
+     {
+-        var de = new PageCapture { Url = Target.GermanUrl, FinalUrl = Target.GermanUrl, HttpStatus = 404, Title = "404 Not Found" };
++        var de = new PageCapture { Url = Target.TargetUrl, FinalUrl = Target.TargetUrl, HttpStatus = 404, Title = "404 Not Found" };
+         var result = PagePairAudit.Compare(Target, Loaded(Target.EnglishUrl), de);
+         Assert.Multiple(() =>
+         {
+@@ -117,7 +117,7 @@ public sealed class CoverageUnitTests
+     [Test]
+     public void GermanPageRedirectedToEnglishFails()
+     {
+-        var de = Loaded(Target.GermanUrl);
++        var de = Loaded(Target.TargetUrl);
+         de.FinalUrl = Target.EnglishUrl;
+         Assert.That(PagePairAudit.Compare(Target, Loaded(Target.EnglishUrl), de).AvailabilityCategory, Is.EqualTo("WRONG_LOCALE_REDIRECT"));
+     }
+@@ -125,7 +125,7 @@ public sealed class CoverageUnitTests
+     [Test]
+     public void LoadedPagesAreComparedForClippingAndUntranslatedText()
+     {
+-        var de = Loaded(Target.GermanUrl, """{"strings":[{"text":"Hello","path":"p"}],"clipped":[{"path":"body>h1"}],"viewport":1000,"clientWidth":1000,"documentWidth":1000}""");
++        var de = Loaded(Target.TargetUrl, """{"strings":[{"text":"Hello","path":"p"}],"clipped":[{"path":"body>h1"}],"viewport":1000,"clientWidth":1000,"documentWidth":1000}""");
+         var result = PagePairAudit.Compare(Target, Loaded(Target.EnglishUrl), de);
+         Assert.Multiple(() =>
+         {
+@@ -193,7 +193,7 @@ public sealed class CoverageUnitTests
+     public void ClippingFromDifferentDetectorsIsReportedOnce()
+     {
+         var en = Loaded(Target.EnglishUrl);
+-        var de = Loaded(Target.GermanUrl, """{"strings":[{"text":"Hallo","path":"p"}],"clipped":[{"path":"body>div:nth-of-type(1)>p:nth-of-type(1)","text":"Werkzeugpaletten und Erstellungspalettendateien"}],"viewport":1000,"clientWidth":1000,"documentWidth":1000}""");
++        var de = Loaded(Target.TargetUrl, """{"strings":[{"text":"Hallo","path":"p"}],"clipped":[{"path":"body>div:nth-of-type(1)>p:nth-of-type(1)","text":"Werkzeugpaletten und Erstellungspalettendateien"}],"viewport":1000,"clientWidth":1000,"documentWidth":1000}""");
+         UiLayoutResult Ui(params UiLayoutIssue[] issues) => new("s", "x", "u", 10, true, "Scan completed", issues.ToList(), null);
+         var clip = new UiLayoutIssue("s", "DEU", "TEXT_CLIPPING", "p.card", "", new UiBox(0, 0, 1, 1), null, "", "REVIEW",
+             "body:nth-of-type(1)>div:nth-of-type(1)>p:nth-of-type(1)");
+@@ -212,7 +212,7 @@ public sealed class CoverageUnitTests
+     [Test]
+     public void LineClampedTextIsReviewNotFailure()
+     {
+-        var de = Loaded(Target.GermanUrl, """{"strings":[{"text":"Hallo","path":"p"}],"clipped":[{"path":"body>p:nth-of-type(1)","text":"Karte gekürzt","byDesign":true},{"path":"body>p:nth-of-type(2)","text":"Hart abgeschnitten","byDesign":false}],"viewport":1000,"clientWidth":1000,"documentWidth":1000}""");
++        var de = Loaded(Target.TargetUrl, """{"strings":[{"text":"Hallo","path":"p"}],"clipped":[{"path":"body>p:nth-of-type(1)","text":"Karte gekürzt","byDesign":true},{"path":"body>p:nth-of-type(2)","text":"Hart abgeschnitten","byDesign":false}],"viewport":1000,"clientWidth":1000,"documentWidth":1000}""");
+         var result = PagePairAudit.Compare(Target, Loaded(Target.EnglishUrl), de);
+         Assert.Multiple(() =>
+         {
+diff --git a/Tests/LanguageMatrix.cs b/Tests/LanguageMatrix.cs
+new file mode 100644
+index 0000000..f7216ea
+--- /dev/null
++++ b/Tests/LanguageMatrix.cs
+@@ -0,0 +1,34 @@
++using AutodeskLocalizationPilot.Utilities;
++using NUnit.Framework;
++using NUnit.Framework.Internal;
++
++namespace AutodeskLocalizationPilot.Tests;
++
++/// <summary>
++/// Supplies one <see cref="LocalizationPilotTests"/> fixture per target language in languages.json.
++/// LANGUAGES=DEU,ITA (or "all") selects which ones run; by default all Enabled languages run.
++/// </summary>
++public static class LanguageMatrix
++{
++    private static readonly Lazy<LanguageSettings> settings = new(() =>
++        LanguageSettings.Load(Path.Combine(AppContext.BaseDirectory, "languages.json")));
++
++    public static LanguageSettings Settings => settings.Value;
++
++    /// <summary>One timestamp per test run, so every language's output lands in the same run folder.</summary>
++    public static string RunStamp { get; } = DateTime.Now.ToString("yyyyMMdd-HHmmss");
++
++    public static IEnumerable<TestFixtureData> Fixtures()
++    {
++        var selected = Settings.Selected(Environment.GetEnvironmentVariable("LANGUAGES"));
++        // An empty selection would make the run green without testing anything.
++        if (selected.Count == 0)
++            throw new InvalidOperationException("No language selected: enable a target in languages.json or set LANGUAGES=DEU,ITA");
++        foreach (var locale in selected)
++        {
++            var fixture = new TestFixtureData(locale).SetArgDisplayNames(locale.Code);
++            fixture.Properties.Add(PropertyNames.Category, locale.Code);
++            yield return fixture;
++        }
++    }
++}
+diff --git a/Tests/GermanPilotTests.cs b/Tests/LocalizationPilotTests.cs
+similarity index 71%
+rename from Tests/GermanPilotTests.cs
+rename to Tests/LocalizationPilotTests.cs
+index e8d8caa..35e0db3 100644
+--- a/Tests/GermanPilotTests.cs
++++ b/Tests/LocalizationPilotTests.cs
+@@ -17,16 +17,23 @@ using OpenQA.Selenium.Support.UI;
+ namespace AutodeskLocalizationPilot.Tests;
+ 
+ /// <summary>
+-/// German homepage localization pilot.
++/// Localization pilot: validates one target language against the source language (English).
++/// The fixture runs once per language in languages.json (filter with LANGUAGES=DEU,ITA).
+ /// The browser capture runs once in <see cref="CaptureBothLanguages"/>; each validation area is then
+ /// reported as its own test, so a failing area (e.g. hyperlinks) shows as failed on its own while
+ /// the other areas still show as passed.
+ /// </summary>
+-[TestFixture]
++[TestFixtureSource(typeof(LanguageMatrix), nameof(LanguageMatrix.Fixtures))]
+ [AllureNUnit]
+ [Category("Live")]
+-public sealed class GermanPilotTests
++public sealed class LocalizationPilotTests
+ {
++    private readonly LocaleInfo target;
++    private readonly LanguageSettings settings = LanguageMatrix.Settings;
++    private LocaleInfo source => settings.Source;
++
++    public LocalizationPilotTests(LocaleInfo target) => this.target = target;
++
+     private const string PageSection = "Page content";
+     private const string NavigationSection = "Navigation";
+     private const string FooterSection = "Footer";
+@@ -42,7 +49,9 @@ public sealed class GermanPilotTests
+     private const string PageClippingSection = "Pages: clipping and overflow";
+     private const string PageLinkSection = "Pages: hyperlinks";
+     private const string PageTranslationSection = "Pages: translation review";
+-    private const string HelpOrigin = "https://help.autodesk.com/";
++    private const string ImageSection = "Images";
++    private const string PageImageSection = "Pages: images";
++    private string HelpOrigin => settings.BaseUrl;
+     private const string SetupSection = "Setup";
+ 
+     private IWebDriver driver = null!;
+@@ -54,7 +63,9 @@ public sealed class GermanPilotTests
+     private readonly Dictionary<string, List<(string Name, string Mime, string? Path, string? Text)>> attachments = new();
+ 
+     private sealed record CiCheck(string Section, string Name, bool Failed, string Detail);
+-    private sealed record PageLinkVerdict(string Page, string GermanPageUrl, string EnglishText, string TargetText,
++    private sealed record PageImageRow(string Page, string TargetPageUrl, string Status, string Category,
++        string TargetSrc, string TargetAlt, string SourceAlt, string Reason);
++    private sealed record PageLinkVerdict(string Page, string TargetPageUrl, string EnglishText, string TargetText,
+         string EnglishUrl, string TargetUrl, string EnglishHttpStatus, string TargetHttpStatus,
+         string HttpStatusVerdict, string FinalStatus, string Category, string Reason);
+ 
+@@ -62,53 +73,67 @@ public sealed class GermanPilotTests
+     // Section tests (run in this order; each reports only its own area)
+     // ------------------------------------------------------------------
+ 
+-    [Test, Order(1), Description("German text was captured and the page does not overflow horizontally")]
++    [Test, Order(1), Description("Target-language text was captured and the page does not overflow horizontally")]
+     public void Page_Content_And_Overflow() => AssertSection(PageSection);
+ 
+     [Test, Order(2), Description("Navigation tree captured completely; structure and expand/collapse match")]
+     public void Navigation_Menu() => AssertSection(NavigationSection);
+ 
+-    [Test, Order(3), Description("Footer present; every English footer link has a German counterpart")]
++    [Test, Order(3), Description("Footer present; every source footer link has a target-language counterpart")]
+     public void Footer() => AssertSection(FooterSection);
+ 
+     [Test, Order(4), Description("Alignment, font and position of matching elements are consistent across languages")]
+     public void Cross_Language_Layout() => AssertSection(LayoutSection);
+ 
+-    [Test, Order(5), Description("No UI layout findings on the German page that are not also on the English page")]
++    [Test, Order(5), Description("No UI layout findings on the target page that are not also on the source page")]
+     public void UI_Layout() => AssertSection(UiLayoutSection);
+ 
+-    [Test, Order(6), Description("No text clipping introduced by the German page")]
++    [Test, Order(6), Description("No text clipping introduced by the target language")]
+     public void Text_Clipping() => AssertSection(ClippingSection);
+ 
+-    [Test, Order(7), Description("No German links pointing at the English locale and no browser-confirmed broken links")]
++    [Test, Order(7), Description("No target links pointing at the source locale and no browser-confirmed broken links")]
+     public void Hyperlinks() => AssertSection(HyperlinkSection);
+ 
+-    [Test, Order(8), Description("Translation comparison report (review statuses only; never fails)")]
++    [Test, Order(8), Description("Approved translations match exactly; machine-translation comparison is review only")]
+     public void Translation_Review() => AssertSection(TranslationSection);
+ 
+     [Test, Order(9), Description("Every header tab/dropdown opens and closes; items match between languages")]
+     public void Header_Tabs_And_Menus() => AssertSection(MenuSection);
+ 
+-    [Test, Order(10), Description("Every topic page and menu page loads in English and German")]
++    [Test, Order(10), Description("Every topic page and menu page loads in the source and target language")]
+     public void Pages_Availability() => AssertSection(PageAvailabilitySection);
+ 
+     [Test, Order(11), Description("Cross-language layout on every page")]
+     public void Pages_Cross_Language_Layout() => AssertSection(PageLayoutSection);
+ 
+-    [Test, Order(12), Description("No UI layout findings new in German on any page")]
++    [Test, Order(12), Description("No UI layout findings new in the target language on any page")]
+     public void Pages_UI_Layout() => AssertSection(PageUiSection);
+ 
+-    [Test, Order(13), Description("No clipping or horizontal overflow introduced by German on any page")]
++    [Test, Order(13), Description("No clipping or horizontal overflow introduced by the target language on any page")]
+     public void Pages_Clipping_And_Overflow() => AssertSection(PageClippingSection);
+ 
+-    [Test, Order(14), Description("Every link on every page works in German and points to the German locale")]
++    [Test, Order(14), Description("Every link on every page works in the target language and points to its locale")]
+     public void Pages_Hyperlinks() => AssertSection(PageLinkSection);
+ 
+-    [Test, Order(15), Description("Strings left in English on German pages (review only; never fails)")]
++    [Test, Order(15), Description("Strings left in English on target pages (review only; never fails)")]
+     public void Pages_Translation_Review() => AssertSection(PageTranslationSection);
+ 
++    [Test, Order(16), Description("Homepage images load in the target language and have localized alt text")]
++    public void Images() => AssertSection(ImageSection);
++
++    [Test, Order(17), Description("Images on every page load in the target language and have localized alt text")]
++    public void Pages_Images() => AssertSection(PageImageSection);
++
+     private void AssertSection(string section)
+     {
++        // Tag the Allure result with the language being tested.
++        try
++        {
++            // "locale", not "language": Allure already uses "language" for the programming language (C#).
++            // Grouping by language comes from the fixture name, e.g. LocalizationPilotTests(ITA).
++            AllureApi.AddLabel("locale", $"{target.Code} ({target.Name})");
++        }
++        catch (Exception ex) { TestContext.Out.WriteLine("Allure label skipped: " + ex.Message); }
+         AttachSection(section);
+         if (captureError != null)
+         {
+@@ -133,8 +158,7 @@ public sealed class GermanPilotTests
+     [OneTimeSetUp]
+     public async Task CaptureBothLanguages()
+     {
+-        output = Path.Combine(TestContext.CurrentContext.WorkDirectory, "LocalizationArtifacts",
+-            DateTime.Now.ToString("yyyyMMdd-HHmmss"));
++        output = Path.Combine(TestContext.CurrentContext.WorkDirectory, "LocalizationArtifacts", LanguageMatrix.RunStamp, target.Code);
+         Directory.CreateDirectory(output);
+         try
+         {
+@@ -177,35 +201,38 @@ public sealed class GermanPilotTests
+ 
+     private async Task RunCaptureAndValidation()
+     {
+-        // ---------------- English ----------------
+-        var page = new HelpPage(driver);
+-        page.OpenEnglish();
++        // ---------------- Source language (English) ----------------
++        foreach (var locale in settings.Targets) FooterAudit.AddLocaleSegments(locale);
++        var page = new HelpPage(driver, settings);
++        page.OpenSource();
+         WaitForNavigation();
+         var en = WaitForContent();
+-        if (!driver.Url.Contains("/ENU/", StringComparison.OrdinalIgnoreCase))
+-            throw new InvalidOperationException($"Expected an English (/ENU/) URL but got {driver.Url}");
++        if (!LanguageSettings.HasLocale(driver.Url, source.Code))
++            throw new InvalidOperationException($"Expected a {source.Name} (/{source.Code}/) URL but got {driver.Url}");
+         var enLayout = LayoutAudit.Capture(driver);
+         var uiOptions = LoadUiLayoutOptions();
+-        var enUiLayout = UiLayoutAudit.Capture(driver, "AutoCAD Help Home", "ENU", output, uiOptions);
+-        SaveJson(UiLayoutSection, "ENU UI Layout Issues", "english-ui-layout-issues.json", enUiLayout);
+-        if (enUiLayout.HighlightedScreenshot is { } enMarked) AttachFile(UiLayoutSection, "ENU highlighted layout", "image/png", enMarked);
+-        var enCapture = NavigationAudit.CaptureDetailed(driver, id => CaptureMenuFailure("ENU", id));
++        var enUiLayout = UiLayoutAudit.Capture(driver, "AutoCAD Help Home", source.Code, output, uiOptions);
++        SaveJson(UiLayoutSection, $"{source.Code} UI Layout Issues", $"{source.FilePrefix}-ui-layout-issues.json", enUiLayout);
++        if (enUiLayout.HighlightedScreenshot is { } enMarked) AttachFile(UiLayoutSection, $"{source.Code} highlighted layout", "image/png", enMarked);
++        var enCapture = NavigationAudit.CaptureDetailed(driver, id => CaptureMenuFailure(source.Code, id));
+         var enNavigation = enCapture.Items;
+-        SaveJson(NavigationSection, "English Navigation Capture Status", "english-navigation-status.json", enCapture);
+-        var enFooter = FooterAudit.Capture(driver, "ENU");
+-        var enLinks = HyperlinkAudit.Capture(driver, "ENU");
++        SaveJson(NavigationSection, $"{source.Name} Navigation Capture Status", $"{source.FilePrefix}-navigation-status.json", enCapture);
++        var enFooter = FooterAudit.Capture(driver, source.Code);
++        var enLinks = HyperlinkAudit.Capture(driver, source.Code);
++        var enImages = CaptureImages(source);
+         var enMenus = HomepageMenuAudit.Capture(driver);
+-        SaveJson(MenuSection, "English header menus", "english-menus.json", enMenus);
+-        var enShot = Screenshot("english.png");
+-        SavePage("English", "english.json", en, enShot);
+-        SaveJson(LayoutSection, "English Layout", "english-layout.json", enLayout);
+-        SaveJson(NavigationSection, "English Navigation", "english-navigation.json", enNavigation);
+-        SaveJson(FooterSection, "English Footer", "english-footer.json", enFooter);
++        SaveJson(MenuSection, $"{source.Name} header menus", $"{source.FilePrefix}-menus.json", enMenus);
++        SaveJson(ImageSection, $"{source.Name} images", $"{source.FilePrefix}-images.json", enImages);
++        var enShot = Screenshot($"{source.FilePrefix}.png");
++        SavePage(source.Name, $"{source.FilePrefix}.json", en, enShot);
++        SaveJson(LayoutSection, $"{source.Name} Layout", $"{source.FilePrefix}-layout.json", enLayout);
++        SaveJson(NavigationSection, $"{source.Name} Navigation", $"{source.FilePrefix}-navigation.json", enNavigation);
++        SaveJson(FooterSection, $"{source.Name} Footer", $"{source.FilePrefix}-footer.json", enFooter);
+ 
+         var englishStrings = en.GetProperty("strings").EnumerateArray()
+             .Select(x => x.GetProperty("text").GetString() ?? "")
+             .Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().ToList();
+-        var translator = new TranslationService();
++        var translator = new TranslationService(target.TranslatorCode, source.TranslatorCode);
+         var translated = new Dictionary<string, string>();
+         if (!translator.IsConfigured)
+             AttachText(TranslationSection, "Translator not configured",
+@@ -217,30 +244,32 @@ public sealed class GermanPilotTests
+             if (translator.Errors.Count > 0)
+                 AttachText(TranslationSection, "Translator batch errors", string.Join("\n", translator.Errors));
+         }
+-        SaveJson(TranslationSection, "Generated German translations", "generated-translations-de.json", translated);
++        SaveJson(TranslationSection, $"Generated {target.Name} translations", $"generated-translations-{target.Culture}.json", translated);
+ 
+-        // ---------------- German ----------------
+-        page.SwitchToGerman();
++        // ---------------- Target language ----------------
++        page.SwitchTo(target);
+         WaitForNavigation();
+         var de = WaitForContent();
+-        if (!driver.Url.Contains("/DEU/", StringComparison.OrdinalIgnoreCase))
+-            throw new InvalidOperationException($"Expected a German (/DEU/) URL but got {driver.Url}");
++        if (!LanguageSettings.HasLocale(driver.Url, target.Code))
++            throw new InvalidOperationException($"Expected a {target.Name} (/{target.Code}/) URL but got {driver.Url}");
+         var deLayout = LayoutAudit.Capture(driver);
+-        var deUiLayout = UiLayoutAudit.Capture(driver, "AutoCAD Help Home", "DEU", output, uiOptions);
+-        SaveJson(UiLayoutSection, "DEU UI Layout Issues", "german-ui-layout-issues.json", deUiLayout);
+-        if (deUiLayout.HighlightedScreenshot is { } deMarked) AttachFile(UiLayoutSection, "DEU highlighted layout", "image/png", deMarked);
+-        var deCapture = NavigationAudit.CaptureDetailed(driver, id => CaptureMenuFailure("DEU", id));
++        var deUiLayout = UiLayoutAudit.Capture(driver, "AutoCAD Help Home", target.Code, output, uiOptions);
++        SaveJson(UiLayoutSection, $"{target.Code} UI Layout Issues", $"{target.FilePrefix}-ui-layout-issues.json", deUiLayout);
++        if (deUiLayout.HighlightedScreenshot is { } deMarked) AttachFile(UiLayoutSection, $"{target.Code} highlighted layout", "image/png", deMarked);
++        var deCapture = NavigationAudit.CaptureDetailed(driver, id => CaptureMenuFailure(target.Code, id));
+         var deNavigation = deCapture.Items;
+-        SaveJson(NavigationSection, "German Navigation Capture Status", "german-navigation-status.json", deCapture);
+-        var deFooter = FooterAudit.Capture(driver, "DEU");
+-        var deLinks = HyperlinkAudit.Capture(driver, "DEU");
++        SaveJson(NavigationSection, $"{target.Name} Navigation Capture Status", $"{target.FilePrefix}-navigation-status.json", deCapture);
++        var deFooter = FooterAudit.Capture(driver, target.Code);
++        var deLinks = HyperlinkAudit.Capture(driver, target.Code);
++        var deImages = CaptureImages(target);
+         var deMenus = HomepageMenuAudit.Capture(driver);
+-        SaveJson(MenuSection, "German header menus", "german-menus.json", deMenus);
+-        var deShot = Screenshot("german.png");
+-        SavePage("German", "german.json", de, deShot);
+-        SaveJson(LayoutSection, "German Layout", "german-layout.json", deLayout);
+-        SaveJson(NavigationSection, "German Navigation", "german-navigation.json", deNavigation);
+-        SaveJson(FooterSection, "German Footer", "german-footer.json", deFooter);
++        SaveJson(MenuSection, $"{target.Name} header menus", $"{target.FilePrefix}-menus.json", deMenus);
++        SaveJson(ImageSection, $"{target.Name} images", $"{target.FilePrefix}-images.json", deImages);
++        var deShot = Screenshot($"{target.FilePrefix}.png");
++        SavePage(target.Name, $"{target.FilePrefix}.json", de, deShot);
++        SaveJson(LayoutSection, $"{target.Name} Layout", $"{target.FilePrefix}-layout.json", deLayout);
++        SaveJson(NavigationSection, $"{target.Name} Navigation", $"{target.FilePrefix}-navigation.json", deNavigation);
++        SaveJson(FooterSection, $"{target.Name} Footer", $"{target.FilePrefix}-footer.json", deFooter);
+ 
+         // ---------------- Page content and overflow ----------------
+         int germanStrings = de.GetProperty("strings").GetArrayLength();
+@@ -248,22 +277,35 @@ public sealed class GermanPilotTests
+         var diff = Path.Combine(output, "visual-diff.png");
+         var ratio = VisualDiff.SaveDifference(enShot, deShot, diff);
+         AttachFile(PageSection, "Raw visual diff (diagnostic only)", "image/png", diff);
+-        AddCheck(PageSection, "German strings extracted", germanStrings == 0,
+-            $"{englishStrings.Count} English / {germanStrings} German strings");
+-        AddCheck(PageSection, "German horizontal overflow", overflow,
++        AddCheck(PageSection, $"{target.Name} strings extracted", germanStrings == 0,
++            $"{englishStrings.Count} {source.Name} / {germanStrings} {target.Name} strings");
++        AddCheck(PageSection, $"{target.Name} horizontal overflow", overflow,
+             overflow ? "Document wider than viewport" : $"No overflow; pixel difference {ratio:P2} (diagnostic)");
+ 
+-        // ---------------- Translation (review only) ----------------
+-        var translations = TranslationAudit.Compare(en, de, translated);
++        // ---------------- Translation ----------------
++        var (approved, approvedProblem) = LoadApprovedTranslations();
++        var translations = TranslationAudit.Compare(en, de, translated, approved);
+         var translationsCsv = Path.Combine(output, "translation-results.csv");
+         TranslationAudit.WriteCsv(translationsCsv, translations);
+-        AttachFile(TranslationSection, "Every English string validation", "text/csv", translationsCsv);
++        AttachFile(TranslationSection, $"Every {source.Name} string validation", "text/csv", translationsCsv);
+         SaveJson(TranslationSection, "Translation Validation JSON", "translation-results.json", translations);
+-        AddCheck(TranslationSection, "Translation statuses (review only)", false,
++        var wrongTranslations = translations.Where(TranslationAudit.IsFailure).ToList();
++        if (approvedProblem != null)
++            AddCheck(TranslationSection, "Approved translations file readable", target.ApprovedTranslationsReviewed, approvedProblem);
++        // Until a linguist has signed off the TestData file (ApprovedTranslationsReviewed in languages.json),
++        // mismatches are listed but do not fail the run.
++        var reviewedLabel = target.ApprovedTranslationsReviewed ? "" : " (file not yet signed off by a linguist: review only)";
++        AddCheck(TranslationSection, $"Approved {target.Name} translations match ({Path.GetFileName(target.ExpectedTranslations)}){reviewedLabel}",
++            target.ApprovedTranslationsReviewed && wrongTranslations.Count > 0,
++            $"{approved.Count} approved strings; matched {translations.Count(x => x.Status == "APPROVED_MATCH")}, " +
++            $"missing {translations.Count(x => x.Status == "MISSING_TRANSLATION")}, incorrect {translations.Count(x => x.Status == "INCORRECT_TRANSLATION")}, " +
++            $"not found on page {translations.Count(x => x.Status == "APPROVED_NOT_FOUND_REVIEW")}" +
++            Examples(wrongTranslations.Select(x => $"{x.Status} '{x.English}': actual '{x.ActualTranslation}', expected '{x.ExpectedTranslation}'"), 10));
++        AddCheck(TranslationSection, "Translation statuses (machine-translation comparison is review only)", false,
+             string.Join(", ", translations.GroupBy(x => x.Status).Select(g => $"{g.Key}={g.Count()}")));
+ 
+         // ---------------- Cross-language layout ----------------
+-        var layouts = LayoutAudit.Compare(enLayout, deLayout);
++        var layouts = LayoutAudit.Compare(enLayout, deLayout, null, source.Code, target.Code);
+         var layoutsCsv = Path.Combine(output, "layout-results.csv");
+         LayoutAudit.WriteCsv(layoutsCsv, layouts);
+         AttachFile(LayoutSection, "Layout Validation CSV", "text/csv", layoutsCsv);
+@@ -279,37 +321,37 @@ public sealed class GermanPilotTests
+         var uiIssues = enUiLayout.Issues.Concat(deUiLayout.Issues).ToList();
+         // Findings already present on the English page are a baseline trait of the site, not
+         // localization defects. Set STRICT_UI_LAYOUT=true to fail on every finding instead.
+-        var newGermanUiIssues = UiLayoutAudit.NewInTarget(enUiLayout.Issues, deUiLayout.Issues);
++        var newTargetUiIssues = UiLayoutAudit.NewInTarget(enUiLayout.Issues, deUiLayout.Issues);
+         bool strictUiLayout = string.Equals(Environment.GetEnvironmentVariable("STRICT_UI_LAYOUT"),
+             "true", StringComparison.OrdinalIgnoreCase);
+         SaveJson(UiLayoutSection, "UI Layout Issues Combined", "ui-layout-issues.json", uiIssues);
+         SaveCsv(UiLayoutSection, "UI Layout Issues CSV", "ui-layout-issues.csv", uiIssues);
+-        SaveJson(UiLayoutSection, "UI Layout Issues New In German", "ui-layout-new-in-german.json", newGermanUiIssues);
+-        var failingUi = strictUiLayout ? uiIssues : newGermanUiIssues;
++        SaveJson(UiLayoutSection, $"UI Layout Issues New In {target.Name}", $"ui-layout-new-in-{target.FilePrefix}.json", newTargetUiIssues);
++        var failingUi = strictUiLayout ? uiIssues : newTargetUiIssues;
+         AddCheck(UiLayoutSection, "UI layout scan complete", !(enUiLayout.Complete && deUiLayout.Complete),
+-            $"ENU: {enUiLayout.Reason} ({enUiLayout.InspectedElements} elements); DEU: {deUiLayout.Reason} ({deUiLayout.InspectedElements} elements)");
+-        AddCheck(UiLayoutSection, strictUiLayout ? "UI layout findings (all ENU+DEU, strict)" : "UI layout findings new in DEU",
++            $"{source.Code}: {enUiLayout.Reason} ({enUiLayout.InspectedElements} elements); {target.Code}: {deUiLayout.Reason} ({deUiLayout.InspectedElements} elements)");
++        AddCheck(UiLayoutSection, strictUiLayout ? $"UI layout findings (all {source.Code}+{target.Code}, strict)" : $"UI layout findings new in {target.Code}",
+             failingUi.Count > 0,
+-            $"ENU {enUiLayout.Issues.Count}, DEU {deUiLayout.Issues.Count}, new in DEU {newGermanUiIssues.Count}" +
++            $"{source.Code} {enUiLayout.Issues.Count}, {target.Code} {deUiLayout.Issues.Count}, new in {target.Code} {newTargetUiIssues.Count}" +
+             Examples(failingUi.Select(x => $"{x.Language} {x.Type} {x.Element}")));
+ 
+         // ---------------- Text clipping ----------------
+         var newlyClipped = PageAudit.NewlyClipped(en, de);
+         if (newlyClipped.Count > 0)
+-            SaveJson(ClippingSection, "Clipping New In German", "clipping-new-in-german.json", newlyClipped);
+-        AddCheck(ClippingSection, "Text clipping new in German", newlyClipped.Count > 0,
++            SaveJson(ClippingSection, $"Clipping New In {target.Name}", $"clipping-new-in-{target.FilePrefix}.json", newlyClipped);
++        AddCheck(ClippingSection, $"Text clipping new in {target.Name}", newlyClipped.Count > 0,
+             $"{newlyClipped.Count} elements" + Examples(newlyClipped));
+ 
+         // ---------------- Navigation ----------------
+         bool navigationComplete = enCapture.Complete && deCapture.Complete;
+         var navigation = navigationComplete
+-            ? NavigationAudit.Compare(enNavigation, deNavigation)
++            ? NavigationAudit.Compare(enNavigation, deNavigation, source.Code, target.Code)
+             : new List<NavigationIssue>();
+         SaveJson(NavigationSection, "Navigation Validation JSON", "navigation-results.json", navigation);
+         SaveCsv(NavigationSection, "Navigation Validation CSV", "navigation-results.csv", navigation);
+         var navigationFailures = navigation.Where(x => x.Status == "FAIL").ToList();
+         AddCheck(NavigationSection, "Navigation capture complete", !navigationComplete,
+-            $"ENU: {enCapture.Reason} ({enNavigation.Count} nodes); DEU: {deCapture.Reason} ({deNavigation.Count} nodes)");
++            $"{source.Code}: {enCapture.Reason} ({enNavigation.Count} nodes); {target.Code}: {deCapture.Reason} ({deNavigation.Count} nodes)");
+         AddCheck(NavigationSection, "Navigation structure/interaction", navigationComplete && navigationFailures.Count > 0,
+             $"{navigationFailures.Count} FAIL of {navigation.Count}" +
+             Examples(navigationFailures.Select(x => $"{x.Category} '{x.EnglishText}' / '{x.TargetText}'")));
+@@ -320,23 +362,34 @@ public sealed class GermanPilotTests
+         SaveCsv(FooterSection, "Footer Validation CSV", "footer-results.csv", footer);
+         var footerFailures = footer.Where(x => x.Status == "FAIL").ToList();
+         AddCheck(FooterSection, "Footer structure", footerFailures.Count > 0,
+-            $"Links ENU/DEU {enFooter.Links.Count}/{deFooter.Links.Count}; {footerFailures.Count} FAIL" +
++            $"Links {source.Code}/{target.Code} {enFooter.Links.Count}/{deFooter.Links.Count}; {footerFailures.Count} FAIL" +
+             Examples(footerFailures.Select(x => $"{x.Category} '{x.EnglishText}'")));
+ 
+         // ---------------- Hyperlinks ----------------
+         await ValidateHyperlinks(enLinks, deLinks);
+ 
++        // ---------------- Images ----------------
++        var imageResults = ImageAudit.Compare(enImages, deImages, source.Code, target.Code);
++        SaveCsv(ImageSection, "Image validation CSV", "image-results.csv", imageResults);
++        var imageFailures = imageResults.Where(x => x.Status == "FAIL").ToList();
++        var imageReviews = imageResults.Where(x => x.Status == "REVIEW").ToList();
++        AddCheck(ImageSection, "Images load and keep alt text", imageFailures.Count > 0,
++            $"{deImages.Count} {target.Code} images: PASS {imageResults.Count(x => x.Status == "PASS")}, FAIL {imageFailures.Count}" +
++            Examples(imageFailures.Select(x => $"{x.Category}: {x.Reason}")));
++        AddCheck(ImageSection, "Images to review (alt text identical to source, source-language image)", false,
++            $"{imageReviews.Count} images" + Examples(imageReviews.Select(x => $"{x.Category}: {x.Reason}")));
++
+         // ---------------- Header tabs/menus ----------------
+-        var menuIssues = HomepageMenuAudit.Compare(enMenus, deMenus);
++        var menuIssues = HomepageMenuAudit.Compare(enMenus, deMenus, source.Code, target.Code);
+         SaveCsv(MenuSection, "Header menu validation CSV", "menu-results.csv", menuIssues);
+         var menuFailures = menuIssues.Where(x => x.Status == "FAIL").ToList();
+         AddCheck(MenuSection, "Header menus found", enMenus.Count == 0,
+-            $"ENU: {string.Join(", ", enMenus.Select(m => $"{m.Label} ({m.Items.Count} items)"))}; " +
+-            $"DEU: {string.Join(", ", deMenus.Select(m => $"{m.Label} ({m.Items.Count} items)"))}");
++            $"{source.Code}: {string.Join(", ", enMenus.Select(m => $"{m.Label} ({m.Items.Count} items)"))}; " +
++            $"{target.Code}: {string.Join(", ", deMenus.Select(m => $"{m.Label} ({m.Items.Count} items)"))}");
+         AddCheck(MenuSection, "Menus open/close and items match", menuFailures.Count > 0,
+             $"{menuIssues.Count(x => x.Status == "PASS")} items match, {menuFailures.Count} FAIL, " +
+-            $"{menuIssues.Count(x => x.Status == "REVIEW")} REVIEW (label same as English)" +
+-            Examples(menuFailures.Select(x => $"{x.Category} {x.Menu} #{x.ItemIndex} '{x.EnglishText}' / '{x.GermanText}': {x.Reason}")));
++            $"{menuIssues.Count(x => x.Status == "REVIEW")} REVIEW (label same as {source.Name})" +
++            Examples(menuFailures.Select(x => $"{x.Category} {x.Menu} #{x.ItemIndex} '{x.EnglishText}' / '{x.TargetText}': {x.Reason}")));
+ 
+         // ---------------- Navigation topic links ----------------
+         await ValidateNavigationLinks(enNavigation, deNavigation);
+@@ -349,7 +402,9 @@ public sealed class GermanPilotTests
+         SaveJson(PageSection, "CI Failure Policy", "ci-failure-policy.json", new
+         {
+             StrictUiLayout = strictUiLayout,
+-            TranslationStatusesAreWarnings = true,
++            MachineTranslationIsReviewOnly = true,
++            ApprovedTranslationsFail = target.ApprovedTranslationsReviewed,
++            Language = target.Code,
+             Sections = checks.Select(kv => new { Section = kv.Key, Failed = kv.Value.Any(c => c.Failed), Checks = kv.Value })
+         });
+         var summary = string.Join("\n", checks.Select(kv =>
+@@ -363,7 +418,7 @@ public sealed class GermanPilotTests
+     private async Task ValidateHyperlinks(List<HyperlinkItem> enLinks, List<HyperlinkItem> deLinks)
+     {
+         var httpChecks = await HyperlinkAudit.CheckUrlsAsync(enLinks.Concat(deLinks));
+-        var hyperlinks = HyperlinkAudit.Compare(enLinks, deLinks, httpChecks, "DEU");
++        var hyperlinks = HyperlinkAudit.Compare(enLinks, deLinks, httpChecks, target.Code, source.Code, target.Code);
+         var hyperlinkCsv = Path.Combine(output, "hyperlink-results.csv");
+         HyperlinkAudit.WriteCsv(hyperlinkCsv, hyperlinks);
+         AttachFile(HyperlinkSection, "Hyperlink HTTP Validation CSV", "text/csv", hyperlinkCsv);
+@@ -393,7 +448,7 @@ public sealed class GermanPilotTests
+         }
+         foreach (var link in hyperlinks.Where(HyperlinkAudit.IsConfirmedWithoutBrowser))
+         {
+-            // Reachability is not the problem (e.g. German link still points to /ENU/),
++            // Reachability is not the problem (e.g. target link still points to /ENU/),
+             // so a browser re-check cannot clear it.
+             confirmed.Add($"{link.Category} '{link.TargetText}' -> {link.TargetUrl}");
+             browserResults.Add(new
+@@ -438,9 +493,9 @@ public sealed class GermanPilotTests
+     {
+         var urls = en.Concat(de).Where(x => !string.IsNullOrWhiteSpace(x.Url))
+             .Select(x => PagePairAudit.Absolute(HelpOrigin, x.Url)).Distinct().ToList();
+-        TestContext.Progress.WriteLine($"Checking {urls.Count} navigation topic links (ENU + DEU)...");
++        TestContext.Progress.WriteLine($"[{target.Code}] Checking {urls.Count} navigation topic links ({source.Code} + {target.Code})...");
+         var httpChecks = await HyperlinkAudit.CheckUrlsAsync(urls, maxConcurrency: 12);
+-        var results = NavigationAudit.CompareLinks(en, de, HelpOrigin, httpChecks, LoadScope());
++        var results = NavigationAudit.CompareLinks(en, de, HelpOrigin, httpChecks, LoadScope(), source.Code, target.Code);
+         SaveCsv(NavigationSection, "Navigation topic link validation CSV", "navigation-link-results.csv", results);
+         var failures = results.Where(x => x.Status == "FAIL").ToList();
+         AddCheck(NavigationSection, "Navigation topic links work in both languages", failures.Count > 0,
+@@ -460,28 +515,28 @@ public sealed class GermanPilotTests
+         var limitText = Environment.GetEnvironmentVariable("TOPIC_PAGE_LIMIT") ?? "all";
+         int limit = int.TryParse(limitText, out var n) ? n : 0;
+         int workers = int.TryParse(Environment.GetEnvironmentVariable("PAGE_WORKERS"), out var w) && w > 0 ? w : 4;
+-        var topics = PagePairAudit.TopicTargets(enNavigation, deNavigation, HelpOrigin, LoadScope());
++        var topics = PagePairAudit.TopicTargets(enNavigation, deNavigation, HelpOrigin, LoadScope(), source.Code, target.Code);
+         var selected = PagePairAudit.Sample(topics, limit);
+-        var targets = PagePairAudit.MenuTargets(enMenus, deMenus).Concat(selected).ToList();
+-        TestContext.Progress.WriteLine($"Validating {targets.Count} pages in ENU and DEU " +
++        var targets = PagePairAudit.MenuTargets(enMenus, deMenus, source.Code, target.Code).Concat(selected).ToList();
++        TestContext.Progress.WriteLine($"[{target.Code}] Validating {targets.Count} pages in {source.Code} and {target.Code} " +
+             $"({selected.Count} of {topics.Count} topics + menu pages) with {workers} browsers...");
+ 
+         bool workerHeadless = !string.Equals(Environment.GetEnvironmentVariable("PAGE_WORKERS_HEADLESS"), "false",
+             StringComparison.OrdinalIgnoreCase);
+         var pages = PagePairAudit.Crawl(targets, workers, () => CreateDriver(workerHeadless), uiOptions, output,
+-            message => TestContext.Progress.WriteLine(message));
++            message => TestContext.Progress.WriteLine($"[{target.Code}] {message}"));
+ 
+         // Page summary (one row per page) and details for pages with problems.
+         var rows = pages.Select(p => new
+         {
+-            p.Target.Kind, Page = p.Target.Name, EnglishUrl = p.Target.EnglishUrl, GermanUrl = p.Target.GermanUrl,
++            p.Target.Kind, Page = p.Target.Name, EnglishUrl = p.Target.EnglishUrl, TargetUrl = p.Target.TargetUrl,
+             p.Availability, p.AvailabilityCategory, p.AvailabilityReason,
+-            p.EnglishHttpStatus, p.GermanHttpStatus, p.Overflow,
++            p.EnglishHttpStatus, p.TargetHttpStatus, p.Overflow,
+             NewClipping = p.NewlyClipped.Count, TruncatedByDesign = p.TruncatedByDesign.Count, LayoutFailures = p.LayoutFailures.Count,
+             NewUiIssues = p.NewUiIssues.Count, p.UiComplete, SameAsEnglish = p.SameAsEnglish.Count,
+             Screenshot = p.Screenshot ?? "", p.Errors
+         }).ToList();
+-        var allSections = new[] { PageAvailabilitySection, PageLayoutSection, PageUiSection, PageClippingSection, PageLinkSection, PageTranslationSection };
++        var allSections = new[] { PageAvailabilitySection, PageLayoutSection, PageUiSection, PageClippingSection, PageLinkSection, PageTranslationSection, PageImageSection };
+         var csvPath = Path.Combine(output, "page-results.csv");
+         WriteCsv(csvPath, rows);
+         foreach (var section in allSections) AttachFile(section, "Every page: summary CSV", "text/csv", csvPath);
+@@ -514,7 +569,7 @@ public sealed class GermanPilotTests
+         void AttachShots(string section, Func<PagePairResult, bool> relevant)
+         {
+             foreach (var p in compared.Where(p => p.Screenshot != null && relevant(p)))
+-                AttachFile(section, $"DEU: {Label(p)}", "image/png", p.Screenshot!);
++                AttachFile(section, $"{target.Code}: {Label(p)}", "image/png", p.Screenshot!);
+         }
+ 
+         // Layout
+@@ -529,7 +584,7 @@ public sealed class GermanPilotTests
+         var uiPages = compared.Where(p => p.NewUiIssues.Count > 0).ToList();
+         AddCheck(PageUiSection, "UI layout scan complete on every page", incompleteUi.Count > 0,
+             $"{compared.Count - incompleteUi.Count}/{compared.Count} complete" + Examples(incompleteUi.Select(p => $"{Label(p)}: {p.UiReason}")));
+-        AddCheck(PageUiSection, "No UI layout findings new in German", uiPages.Count > 0,
++        AddCheck(PageUiSection, $"No UI layout findings new in {target.Name}", uiPages.Count > 0,
+             $"{uiPages.Count} pages with {uiPages.Sum(p => p.NewUiIssues.Count)} new findings" +
+             Examples(uiPages.Select(p => $"{Label(p)}: {string.Join(", ", p.NewUiIssues.Take(3).Select(i => $"{i.Type} {i.Element}"))}"), 10));
+         AttachShots(PageUiSection, p => p.NewUiIssues.Count > 0);
+@@ -537,18 +592,33 @@ public sealed class GermanPilotTests
+         // Clipping and overflow
+         var clippedPages = compared.Where(p => p.NewlyClipped.Count > 0).ToList();
+         var overflowPages = compared.Where(p => p.Overflow).ToList();
+-        AddCheck(PageClippingSection, "No text clipping new in German", clippedPages.Count > 0,
++        AddCheck(PageClippingSection, $"No text clipping new in {target.Name}", clippedPages.Count > 0,
+             $"{clippedPages.Count} pages" + Examples(clippedPages.Select(p =>
+                 $"{Label(p)}: {p.NewlyClipped.Count} cut-off element(s): {string.Join(" | ", p.NewlyClipped.Take(4))}")));
+         var truncatedPages = compared.Where(p => p.TruncatedByDesign.Count > 0).ToList();
+-        AddCheck(PageClippingSection, "Text shortened with \"…\" by design, new in German (review)", false,
++        AddCheck(PageClippingSection, $"Text shortened with \"…\" by design, new in {target.Name} (review)", false,
+             $"{truncatedPages.Count} pages, {truncatedPages.Sum(p => p.TruncatedByDesign.Count)} elements; the card layout limits lines " +
+-            "on purpose, check that the shortened German text still reads well" +
++            $"on purpose, check that the shortened {target.Name} text still reads well" +
+             Examples(truncatedPages.Select(p => $"{Label(p)}: {string.Join(" | ", p.TruncatedByDesign.Take(4))}")));
+-        AddCheck(PageClippingSection, "No horizontal overflow on German pages", overflowPages.Count > 0,
++        AddCheck(PageClippingSection, $"No horizontal overflow on {target.Name} pages", overflowPages.Count > 0,
+             $"{overflowPages.Count} pages" + Examples(overflowPages.Select(Label)));
+         AttachShots(PageClippingSection, p => p.NewlyClipped.Count > 0 || p.Overflow);
+ 
++        // Images (each broken image URL reported once, with its pages)
++        var pageImages = compared.SelectMany(p => p.Images.Select(i => (Page: p, Image: i))).ToList();
++        SaveCsv(PageImageSection, "Every image on every page CSV", "page-image-results.csv",
++            pageImages.Select(x => new PageImageRow(x.Page.Target.Name, x.Page.Target.TargetUrl, x.Image.Status, x.Image.Category,
++                x.Image.TargetSrc, x.Image.TargetAlt, x.Image.SourceAlt, x.Image.Reason)).ToList());
++        string Group(IEnumerable<(PagePairResult Page, ImageIssue Image)> rows) => Examples(rows
++            .GroupBy(x => (x.Image.Category, Src: x.Image.TargetSrc.Length > 0 ? x.Image.TargetSrc : x.Image.SourceSrc))
++            .Select(g => $"{g.Key.Category} {g.Key.Src}, on {g.Select(x => x.Page.Target.Name).Distinct().Count()} page(s): " +
++                string.Join(", ", g.Select(x => x.Page.Target.Name).Distinct().Take(3)) + $" ({g.First().Image.Reason})"), 10);
++        var brokenImages = pageImages.Where(x => x.Image.Status == "FAIL").ToList();
++        AddCheck(PageImageSection, "Images on pages load and keep alt text", brokenImages.Count > 0,
++            $"{pageImages.Count} images on {compared.Count} pages; FAIL {brokenImages.Count}" + Group(brokenImages));
++        AddCheck(PageImageSection, "Images to review (alt text identical to source, source-language image)", false,
++            $"{pageImages.Count(x => x.Image.Status == "REVIEW")} images" + Group(pageImages.Where(x => x.Image.Status == "REVIEW")));
++
+         // Translation (review only)
+         var sameTextPages = compared.Where(p => p.SameAsEnglish.Count > 0).OrderByDescending(p => p.SameAsEnglish.Count).ToList();
+         AddCheck(PageTranslationSection, "Strings identical to English (review only)", false,
+@@ -561,13 +631,13 @@ public sealed class GermanPilotTests
+ 
+     private async Task ValidatePageLinks(List<PagePairResult> pages)
+     {
+-        var urls = pages.SelectMany(p => p.EnglishLinks.Concat(p.GermanLinks)).Select(l => l.Href)
++        var urls = pages.SelectMany(p => p.EnglishLinks.Concat(p.TargetLinks)).Select(l => l.Href)
+             .Where(u => !string.IsNullOrWhiteSpace(u)).Distinct(StringComparer.Ordinal).ToList();
+         TestContext.Progress.WriteLine($"Checking {urls.Count} links found on pages...");
+         var httpChecks = await HyperlinkAudit.CheckUrlsAsync(urls, maxConcurrency: 12);
+         var all = new List<(PagePairResult Page, HyperlinkResult Link)>();
+         foreach (var page in pages.Where(p => p.Compared))
+-            foreach (var link in HyperlinkAudit.Compare(page.EnglishLinks, page.GermanLinks, httpChecks, "DEU"))
++            foreach (var link in HyperlinkAudit.Compare(page.EnglishLinks, page.TargetLinks, httpChecks, target.Code, source.Code, target.Code))
+                 all.Add((page, link));
+ 
+         var confirmed = new List<string>();
+@@ -600,7 +670,7 @@ public sealed class GermanPilotTests
+                 final = "SKIP";
+             if (final == "FAIL")
+                 confirmed.Add($"{category}|{link.TargetText}|{link.TargetUrl}|{link.TargetHttpStatus}|{page.Target.Name}");
+-            verdicts.Add(new PageLinkVerdict(page.Target.Name, page.Target.GermanUrl, link.EnglishText, link.TargetText,
++            verdicts.Add(new PageLinkVerdict(page.Target.Name, page.Target.TargetUrl, link.EnglishText, link.TargetText,
+                 link.EnglishUrl, link.TargetUrl, link.EnglishHttpStatus, link.TargetHttpStatus,
+                 link.Status, final, category, link.Reason));
+         }
+@@ -625,14 +695,41 @@ public sealed class GermanPilotTests
+             .Select(g => $"{g.Key.Item1} '{g.First()[1]}' -> {g.Key.Item2} (HTTP {g.First()[3]}), on {g.Count()} page(s): " +
+                 string.Join(", ", g.Select(x => x[4]).Distinct().Take(5)) + (g.Select(x => x[4]).Distinct().Count() > 5 ? ", …" : ""))
+             .ToList();
+-        AddCheck(PageLinkSection, "Links on pages work in German", brokenLinks.Count > 0,
++        AddCheck(PageLinkSection, $"Links on pages work in {target.Name}", brokenLinks.Count > 0,
+             $"{all.Count} link pairs on {pages.Count(p => p.Compared)} pages ({urls.Count} unique URLs); " +
+             $"{brokenLinks.Count} broken link(s) found {confirmed.Count} time(s); not browser-checked (budget) {budgetExhausted}" +
+             Examples(brokenLinks, 10));
+     }
+ 
+-    private static LocalizationScope LoadScope() =>
+-        LocalizationScope.Load(Path.Combine(TestContext.CurrentContext.TestDirectory, "localization-scope.json"));
++    /// <summary>English-only books: the shared list in localization-scope.json plus this language's own EnglishOnlyBooks.</summary>
++    private LocalizationScope LoadScope()
++    {
++        var scope = LocalizationScope.Load(Path.Combine(TestContext.CurrentContext.TestDirectory, "localization-scope.json"));
++        foreach (var book in target.EnglishOnlyBooks ?? Array.Empty<string>())
++            if (!scope.EnglishOnlyBooks.Contains(book, StringComparer.OrdinalIgnoreCase)) scope.EnglishOnlyBooks.Add(book);
++        return scope;
++    }
++
++    /// <summary>Image capture must never abort the run: a failure becomes a failed Images check.</summary>
++    private List<ImageItem> CaptureImages(LocaleInfo locale)
++    {
++        try { return ImageAudit.Capture(driver); }
++        catch (Exception ex) when (ex is WebDriverException or JsonException)
++        {
++            AddCheck(ImageSection, $"{locale.Code} images captured", true, $"{ex.GetType().Name}: {ex.Message}");
++            return new List<ImageItem>();
++        }
++    }
++
++    /// <summary>Loads TestData/&lt;culture&gt;.json; a missing or broken file is reported, not thrown.</summary>
++    private (Dictionary<string, string> Approved, string? Problem) LoadApprovedTranslations()
++    {
++        if (string.IsNullOrWhiteSpace(target.ExpectedTranslations)) return (new(), null);
++        var path = Path.Combine(TestContext.CurrentContext.TestDirectory, target.ExpectedTranslations);
++        if (!File.Exists(path)) return (new(), $"Configured file {target.ExpectedTranslations} was not found next to the tests");
++        try { return (TranslationAudit.LoadApproved(path), null); }
++        catch (JsonException ex) { return (new(), $"{target.ExpectedTranslations} is not a valid {{ \"English\": \"translation\" }} JSON object: {ex.Message}"); }
++    }
+ 
+     private IWebDriver CreateDriver(bool headless)
+     {
+diff --git a/Tests/MultilingualUnitTests.cs b/Tests/MultilingualUnitTests.cs
+new file mode 100644
+index 0000000..77f9434
+--- /dev/null
++++ b/Tests/MultilingualUnitTests.cs
+@@ -0,0 +1,243 @@
++using System.Text.Json;
++using AutodeskLocalizationPilot.Utilities;
++using NUnit.Framework;
++
++namespace AutodeskLocalizationPilot.Tests;
++
++/// <summary>Browser-free tests for language configuration and the language-neutral comparison logic.</summary>
++[TestFixture]
++public sealed class MultilingualUnitTests
++{
++    private const string Origin = "https://help.autodesk.com/";
++
++    private static LanguageSettings TwoLanguages() => new()
++    {
++        Targets =
++        {
++            new LocaleInfo("DEU", "de", "German", "Deutsch", "de", "TestData/de-DE.json"),
++            new LocaleInfo("ITA", "it", "Italian", "Italiano", "it", "TestData/it-IT.json"),
++            new LocaleInfo("FRA", "fr", "French", "Français", "fr", Enabled: false)
++        }
++    };
++
++    [TestCase(null, new[] { "DEU", "ITA" })]
++    [TestCase("", new[] { "DEU", "ITA" })]
++    [TestCase("ITA", new[] { "ITA" })]
++    [TestCase("ita, deu", new[] { "DEU", "ITA" })]
++    [TestCase("all", new[] { "DEU", "ITA", "FRA" })]
++    public void LanguagesFilterSelectsTargets(string? filter, string[] expected) =>
++        Assert.That(TwoLanguages().Selected(filter).Select(t => t.Code), Is.EqualTo(expected));
++
++    [Test]
++    public void UnknownLanguageCodeIsAnError()
++    {
++        var ex = Assert.Throws<InvalidOperationException>(() => TwoLanguages().Selected("DEU,XYZ"));
++        Assert.That(ex!.Message, Does.Contain("XYZ"));
++    }
++
++    [Test]
++    public void MissingLanguagesFileFallsBackToGermanOnly()
++    {
++        var settings = LanguageSettings.Load("does-not-exist.json");
++        Assert.That(settings.Selected(null).Select(t => t.Code), Is.EqualTo(new[] { "DEU" }));
++        Assert.That(settings.HomeUrl(settings.Source), Is.EqualTo("https://help.autodesk.com/view/ACD/2027/ENU/"));
++    }
++
++    [Test]
++    public void ShippedLanguagesFileHasGermanAndItalian()
++    {
++        var path = Path.Combine(AppContext.BaseDirectory, "languages.json");
++        if (!File.Exists(path)) path = Path.Combine(TestContext.CurrentContext.TestDirectory, "..", "..", "..", "languages.json");
++        var settings = LanguageSettings.Load(path);
++        Assert.That(settings.Targets.Select(t => t.Code), Is.EqualTo(new[] { "DEU", "ITA" }));
++        Assert.That(settings.Targets[1].FilePrefix, Is.EqualTo("italian"));
++    }
++
++    [TestCase("https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD-Core/files/a.htm", "https://help.autodesk.com/cloudhelp/2027/ITA/AutoCAD-Core/files/a.htm")]
++    [TestCase("https://help.autodesk.com/view/ACD/2027/ENU/?guid=X", "https://help.autodesk.com/view/ACD/2027/ITA/?guid=X")]
++    [TestCase("https://help.autodesk.com/view/ACD/2027/ENU", "https://help.autodesk.com/view/ACD/2027/ITA")]
++    public void LocalizeSwapsOnlyTheLocaleSegment(string english, string italian) =>
++        Assert.That(LanguageSettings.Localize(english, "ENU", "ITA"), Is.EqualTo(italian));
++
++    [Test]
++    public void LocalizeDoesNotTouchWordsContainingTheCode() =>
++        Assert.That(LanguageSettings.Localize("https://x/MENUS/ENU/a", "ENU", "ITA"), Is.EqualTo("https://x/MENUS/ITA/a"));
++
++    [Test]
++    public void ItalianHelpLinksMatchTheirEnglishTopic() =>
++        Assert.That(TranslationAudit.NormalizeHref("/view/ACD/2027/ITA/?guid=GUID-1"),
++            Is.EqualTo(TranslationAudit.NormalizeHref("https://help.autodesk.com/view/ACD/2027/ENU/?guid=GUID-1")));
++
++    private static NavigationItem Node(string id, string url) => new(id, "", id, url, false, "SKIP", "SKIP", "");
++
++    [Test]
++    public void ItalianNavigationPointingToEnglishIsWrongLocale()
++    {
++        var en = new[] { Node("a", "/cloudhelp/2027/ENU/AutoCAD-Core/files/a.htm"), Node("b", "/cloudhelp/2027/ENU/AutoCAD-Core/files/b.htm") };
++        var it = new[] { Node("a", "/cloudhelp/2027/ITA/AutoCAD-Core/files/a.htm"), Node("b", "/cloudhelp/2027/ENU/AutoCAD-Core/files/b.htm") };
++        var checks = new[] { "ENU/AutoCAD-Core/files/a.htm", "ITA/AutoCAD-Core/files/a.htm", "ENU/AutoCAD-Core/files/b.htm" }
++            .Select(u => new HyperlinkCheck(Origin + "cloudhelp/2027/" + u, "PASS", 200, "", "")).ToDictionary(c => c.Url);
++        var results = NavigationAudit.CompareLinks(en, it, Origin, checks, null, "ENU", "ITA").ToDictionary(r => r.Id, r => r.Category);
++        Assert.Multiple(() =>
++        {
++            Assert.That(results["a"], Is.EqualTo("LINK_OK"));
++            Assert.That(results["b"], Is.EqualTo("LINK_WRONG_LOCALE"));
++        });
++    }
++
++    [Test]
++    public void ItalianTopicTargetsFallBackToLocalizedUrl()
++    {
++        var targets = PagePairAudit.TopicTargets(new[] { Node("a", "/cloudhelp/2027/ENU/B/files/a.htm") }, Array.Empty<NavigationItem>(),
++            Origin, null, "ENU", "ITA");
++        Assert.Multiple(() =>
++        {
++            Assert.That(targets.Single().TargetUrl, Is.EqualTo("https://help.autodesk.com/cloudhelp/2027/ITA/B/files/a.htm"));
++            Assert.That(targets.Single().TargetCode, Is.EqualTo("ITA"));
++        });
++    }
++
++    private static JsonElement Page(string json)
++    {
++        using var doc = JsonDocument.Parse(json);
++        return doc.RootElement.Clone();
++    }
++
++    [Test]
++    public void ApprovedTranslationsDetectMissingAndIncorrect()
++    {
++        var en = Page("""{"strings":[{"text":"Installation","path":"a"},{"text":"Resources","path":"b"},{"text":"Downloads","path":"c"},{"text":"Other","path":"d"}]}""");
++        var it = Page("""{"strings":[{"text":"Installazione","path":"a"},{"text":"Resources","path":"b"},{"text":"Scaricamenti","path":"c"},{"text":"Altro","path":"d"}]}""");
++        var approved = new Dictionary<string, string> { ["Installation"] = "Installazione", ["Resources"] = "Risorse", ["Downloads"] = "Download" };
++        var results = TranslationAudit.Compare(en, it, new(), approved).ToDictionary(r => r.English, r => r.Status);
++        Assert.Multiple(() =>
++        {
++            Assert.That(results["Installation"], Is.EqualTo("APPROVED_MATCH"));
++            Assert.That(results["Resources"], Is.EqualTo("MISSING_TRANSLATION"));
++            Assert.That(results["Downloads"], Is.EqualTo("INCORRECT_TRANSLATION"));
++            Assert.That(results["Other"], Is.EqualTo("NO_REFERENCE_REVIEW")); // not approved: review only
++        });
++    }
++
++    [Test]
++    public void ApprovedStringIsFoundByTextWhenPositionsShift()
++    {
++        // The target page has an extra element first, so DOM paths no longer line up.
++        var en = Page("""{"strings":[{"text":"Resources","path":"body>p:nth-of-type(1)"},{"text":"Downloads","path":"body>p:nth-of-type(2)"}]}""");
++        var it = Page("""{"strings":[{"text":"Nuovo","path":"body>p:nth-of-type(1)"},{"text":"Risorse","path":"body>p:nth-of-type(2)"},{"text":"Download","path":"body>p:nth-of-type(3)"}]}""");
++        var approved = new Dictionary<string, string> { ["Resources"] = "Risorse", ["Downloads"] = "Download" };
++        var results = TranslationAudit.Compare(en, it, new(), approved).Where(r => r.English.Length > 0).ToDictionary(r => r.English, r => r.Status);
++        Assert.Multiple(() =>
++        {
++            Assert.That(results["Resources"], Is.EqualTo("APPROVED_MATCH"));
++            Assert.That(results["Downloads"], Is.EqualTo("APPROVED_MATCH"));
++        });
++    }
++
++    [Test]
++    public void ApprovedStringMissingFromPageIsReview()
++    {
++        var en = Page("""{"strings":[{"text":"Resources","path":"a"}]}""");
++        var it = Page("""{"strings":[{"text":"Altro","path":"z"}]}""");
++        var result = TranslationAudit.Compare(en, it, new(), new Dictionary<string, string> { ["Resources"] = "Risorse" }).First();
++        Assert.That(result.Status, Is.EqualTo("APPROVED_NOT_FOUND_REVIEW"));
++        Assert.That(TranslationAudit.IsFailure(result), Is.False);
++    }
++
++    [Test]
++    public void ApprovedComparisonIsCaseSensitive()
++    {
++        var en = Page("""{"strings":[{"text":"Downloads","path":"a"}]}""");
++        var it = Page("""{"strings":[{"text":"download","path":"a"}]}""");
++        var result = TranslationAudit.Compare(en, it, new(), new Dictionary<string, string> { ["Downloads"] = "Download" }).Single();
++        Assert.That(result.Status, Is.EqualTo("INCORRECT_TRANSLATION"));
++    }
++
++    [Test]
++    public void NonLocaleThreeLetterSegmentIsNotTreatedAsLocale() =>
++        Assert.That(TranslationAudit.NormalizeHref("/view/ACD/sdk/a"), Is.EqualTo("/VIEW/ACD/SDK/A"));
++
++    [Test]
++    public void FilePrefixIsSafeForFileNames()
++    {
++        Assert.That(new LocaleInfo("CHS", "zh", "Chinese (Simplified)", "简体中文", "zh-Hans").FilePrefix, Is.EqualTo("chinese-simplified"));
++        Assert.That(new LocaleInfo("DEU", "de", "German", "Deutsch", "de").FilePrefix, Is.EqualTo("german"));
++    }
++
++    [Test]
++    public void ExtraImageDoesNotShiftLaterImages()
++    {
++        // Italian page has an extra banner first; later images keep their pairs by file name.
++        var en = new[] { Img(0, "https://x/ENU/a.png", "Ribbon panel"), Img(1, "https://x/ENU/b.png", "Command line") };
++        var it = new[] { new ImageItem(0, "body>div>img", "https://x/ITA/banner.png", "", "", 100, 50, 100, true, true),
++                         new ImageItem(1, "body>p>img:nth-of-type(1)", "https://x/ITA/a.png", "Pannello", "", 100, 50, 100, true, true),
++                         new ImageItem(2, "body>p>img:nth-of-type(2)", "https://x/ITA/b.png", "Riga di comando", "", 100, 50, 100, true, true) };
++        var results = ImageAudit.Compare(en, it, "ENU", "ITA");
++        Assert.That(results.Count(r => r.Status == "FAIL"), Is.Zero);
++        Assert.That(results.Single(r => r.TargetSrc.EndsWith("a.png")).SourceAlt, Is.EqualTo("Ribbon panel"));
++    }
++
++    [Test]
++    public void BrokenImageWithoutCounterpartOrHiddenIsReview()
++    {
++        var en = new[] { Img(0, "https://x/ENU/a.png", "A") };
++        var it = new[] { new ImageItem(0, "body>x>img", "https://x/ITA/new.png", "", "", 0, 0, 0, true, true),
++                         new ImageItem(1, "body>img:nth-of-type(1)", "https://x/ITA/a.png", "A it", "", 0, 0, 0, true, false) };
++        var categories = ImageAudit.Compare(en, it, "ENU", "ITA").Where(r => r.TargetSrc.Length > 0).Select(r => r.Category).ToList();
++        Assert.That(categories, Is.EqualTo(new[] { "BROKEN_TARGET_ONLY_IMAGE", "BROKEN_HIDDEN_IMAGE" }));
++    }
++
++    [Test]
++    public void ApprovedTranslationThatEqualsEnglishIsNotMissing()
++    {
++        // "Installation" is the same word in German: identical text is correct when the approved text says so.
++        var en = Page("""{"strings":[{"text":"Installation","path":"a"}]}""");
++        var de = Page("""{"strings":[{"text":"Installation","path":"a"}]}""");
++        var result = TranslationAudit.Compare(en, de, new(), new Dictionary<string, string> { ["Installation"] = "Installation" }).Single();
++        Assert.That(result.Status, Is.EqualTo("APPROVED_MATCH"));
++    }
++
++    [Test]
++    public void ShippedApprovedFilesLoadAndIgnoreComments()
++    {
++        var dir = Path.Combine(TestContext.CurrentContext.TestDirectory, "TestData");
++        if (!Directory.Exists(dir)) dir = Path.Combine(TestContext.CurrentContext.TestDirectory, "..", "..", "..", "TestData");
++        var german = TranslationAudit.LoadApproved(Path.Combine(dir, "de-DE.json"));
++        var italian = TranslationAudit.LoadApproved(Path.Combine(dir, "it-IT.json"));
++        Assert.Multiple(() =>
++        {
++            Assert.That(german["Getting Started"], Is.EqualTo("Erste Schritte"));
++            Assert.That(italian["Quick References"], Is.EqualTo("Riferimenti rapidi"));
++            Assert.That(italian.Keys.Any(k => k.StartsWith('_')), Is.False);
++        });
++    }
++
++    private static ImageItem Img(int i, string src, string alt, int natural = 100, bool complete = true) =>
++        new(i, $"body>img:nth-of-type({i + 1})", src, alt, "", 100, 50, natural, complete, true);
++
++    [Test]
++    public void ImagesAreCheckedForLoadingAndAltText()
++    {
++        var en = new[] { Img(0, "https://x/ENU/a.png", "Ribbon panel"), Img(1, "https://x/ENU/b.png", "Command line"),
++                         Img(2, "https://x/ENU/c.png", "Status bar"), Img(3, "https://x/shared/d.png", "Layout tabs"), Img(4, "https://x/ENU/e.png", "") };
++        var it = new[] { Img(0, "https://x/ITA/a.png", "Pannello della barra multifunzione"), Img(1, "https://x/ITA/b.png", ""),
++                         Img(2, "https://x/ITA/c.png", "Status bar"), Img(3, "https://x/shared/d.png", "Schede di layout", natural: 0),
++                         Img(4, "https://x/ENU/e.png", "") };
++        var results = ImageAudit.Compare(en, it, "ENU", "ITA").Select(r => r.Category).ToList();
++        Assert.That(results, Is.EqualTo(new[] { "OK", "MISSING_ALT_TEXT", "UNTRANSLATED_ALT_TEXT", "BROKEN_IMAGE", "SOURCE_LANGUAGE_IMAGE" }));
++    }
++
++    [Test]
++    public void LazyImageNotYetLoadedIsNotBroken() =>
++        Assert.That(ImageAudit.IsBroken(Img(0, "https://x/a.png", "", natural: 0, complete: false)), Is.False);
++
++    [Test]
++    public void ItalianMenuItemsAreComparedWithItalianCodes()
++    {
++        MenuCapture Menu(string label, string lang, params string[] texts) => new(0, label, true, true, "Opened and closed",
++            texts.Select((t, i) => new MenuItem(i, t, $"https://help.autodesk.com/view/ACD/2027/{lang}/?page=p{i}", $"?page=p{i}", "page")).ToList());
++        var issues = HomepageMenuAudit.Compare(new[] { Menu("Quick References", "ENU", "Commands") },
++            new[] { Menu("Riferimenti rapidi", "ITA", "Comandi") }, "ENU", "ITA");
++        Assert.That(issues.Single().Status, Is.EqualTo("PASS"));
++    }
++}
+diff --git a/Tests/TranslationAuditUnitTests.cs b/Tests/TranslationAuditUnitTests.cs
+index bd5a5e8..92cc92b 100644
+--- a/Tests/TranslationAuditUnitTests.cs
++++ b/Tests/TranslationAuditUnitTests.cs
+@@ -22,7 +22,7 @@ public sealed class TranslationAuditUnitTests
+         Assert.That(result, Has.Count.EqualTo(1));
+         Assert.Multiple(() =>
+         {
+-            Assert.That(result[0].ActualGerman, Is.EqualTo("Versionshinweise"));
++            Assert.That(result[0].ActualTranslation, Is.EqualTo("Versionshinweise"));
+             Assert.That(result[0].MatchMethod, Is.EqualTo("NAVIGATION_ID"));
+             Assert.That(result[0].Status, Is.EqualTo("PASS_EXACT"));
+         });
+@@ -37,9 +37,9 @@ public sealed class TranslationAuditUnitTests
+         Assert.That(result, Has.Count.EqualTo(2));
+         Assert.Multiple(() =>
+         {
+-            Assert.That(result[0].ActualGerman, Is.Empty);
++            Assert.That(result[0].ActualTranslation, Is.Empty);
+             Assert.That(result[0].Status, Is.EqualTo("EXTRACTION_MISSING_REVIEW"));
+-            Assert.That(result[1].Status, Is.EqualTo("UNMATCHED_GERMAN_REVIEW"));
++            Assert.That(result[1].Status, Is.EqualTo("UNMATCHED_TARGET_REVIEW"));
+         });
+     }
+ 
+@@ -74,9 +74,9 @@ public sealed class TranslationAuditUnitTests
+         Assert.That(result, Has.Count.EqualTo(2));
+         Assert.Multiple(() =>
+         {
+-            Assert.That(result[0].ActualGerman, Is.EqualTo("Neuerungen"));
++            Assert.That(result[0].ActualTranslation, Is.EqualTo("Neuerungen"));
+             Assert.That(result[0].MatchMethod, Is.EqualTo("NORMALIZED_HREF"));
+-            Assert.That(result[1].ActualGerman, Is.EqualTo("Installieren"));
++            Assert.That(result[1].ActualTranslation, Is.EqualTo("Installieren"));
+         });
+     }
+ }
+diff --git a/Utilities/FooterAudit.cs b/Utilities/FooterAudit.cs
+index 5f4a9d6..fd207a6 100644
+--- a/Utilities/FooterAudit.cs
++++ b/Utilities/FooterAudit.cs
+@@ -40,7 +40,7 @@ public static class FooterAudit
+         results.Add(new FooterIssue("copyright", english.Copyright, target.Copyright,
+             "", "", string.IsNullOrWhiteSpace(english.Copyright) || string.IsNullOrWhiteSpace(target.Copyright) ? "FAIL" : "PASS",
+             "COPYRIGHT", "Copyright presence checked; wording needs translation audit"));
+-        // Match by destination first: German footers often add links (e.g. Impressum),
++        // Match by destination first: localized footers often add links (e.g. German Impressum),
+         // which would shift every later link if links were paired by position.
+         var unmatchedTarget = target.Links.ToList();
+         var pairs = new List<(FooterLink English, FooterLink? Target, string Method)>();
+@@ -73,7 +73,7 @@ public static class FooterAudit
+             if (b == null)
+             {
+                 results.Add(new FooterIssue($"link-{a.Index}", a.Text, "", a.Url, "", "FAIL",
+-                    "MISSING_LINK", "English footer link has no German counterpart (matched by URL, title, then position)"));
++                    "MISSING_LINK", "Source footer link has no target-language counterpart (matched by URL, title, then position)"));
+                 continue;
+             }
+             var missing = string.IsNullOrWhiteSpace(a.Url) || string.IsNullOrWhiteSpace(b.Url);
+@@ -85,7 +85,7 @@ public static class FooterAudit
+         }
+         foreach (var b in unmatchedTarget)
+             results.Add(new FooterIssue($"target-link-{b.Index}", "", b.Text, "", b.Url, "REVIEW",
+-                "TARGET_ONLY_LINK", "Additional German footer link; verify it is expected (e.g. Impressum)"));
++                "TARGET_ONLY_LINK", "Additional target-language footer link; verify it is expected (e.g. German Impressum)"));
+         return results;
+     }
+ 
+@@ -94,16 +94,24 @@ public static class FooterAudit
+ 
+     private static readonly HashSet<string> LocaleSegments = new(StringComparer.OrdinalIgnoreCase)
+     {
+-        "enu", "deu", "en", "de", "en-us", "de-de", "en_us", "de_de", "de-ch", "de-at"
++        "enu", "deu", "ita", "en", "de", "it", "en-us", "de-de", "it-it", "en_us", "de_de", "it_it", "de-ch", "de-at", "it-ch"
+     };
+ 
++    /// <summary>Adds the locale path segments of another language (e.g. "fr", "fr-fr", "fra") so its footer URLs match.</summary>
++    public static void AddLocaleSegments(LocaleInfo locale)
++    {
++        lock (LocaleSegments)
++            foreach (var s in new[] { locale.Code, locale.Culture, $"{locale.Culture}-{locale.Culture}", $"{locale.Culture}_{locale.Culture}" })
++                LocaleSegments.Add(s.ToLowerInvariant());
++    }
++
+     // Host + path without locale segments, so /en-us/legal and /de-de/legal compare equal.
+     internal static string NormalizeUrl(string url)
+     {
+         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+             return "";
+         var segments = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries)
+-            .Where(s => !LocaleSegments.Contains(s));
++            .Where(s => { lock (LocaleSegments) return !LocaleSegments.Contains(s); });
+         var host = uri.Host.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? uri.Host[4..] : uri.Host;
+         return (host + "/" + string.Join("/", segments)).ToLowerInvariant();
+     }
+diff --git a/Utilities/HomepageMenuAudit.cs b/Utilities/HomepageMenuAudit.cs
+index da77381..69b7b3b 100644
+--- a/Utilities/HomepageMenuAudit.cs
++++ b/Utilities/HomepageMenuAudit.cs
+@@ -5,8 +5,8 @@ namespace AutodeskLocalizationPilot.Utilities;
+ 
+ public sealed record MenuItem(int Index, string Text, string Href, string RawHref, string Type);
+ public sealed record MenuCapture(int Index, string Label, bool Opened, bool Closed, string Reason, List<MenuItem> Items);
+-public sealed record MenuIssue(string Menu, int ItemIndex, string EnglishText, string GermanText,
+-    string EnglishHref, string GermanHref, string Status, string Category, string Reason);
++public sealed record MenuIssue(string Menu, int ItemIndex, string EnglishText, string TargetText,
++    string EnglishHref, string TargetHref, string Status, string Category, string Reason);
+ 
+ /// <summary>
+ /// Header tabs/dropdown menus (e.g. "Quick References" / "Schnellreferenzen").
+@@ -72,7 +72,8 @@ public static class HomepageMenuAudit
+           Closed: false, Reason: String(e && e.stack || e), Items: [] }])));
+         """;
+ 
+-    public static List<MenuIssue> Compare(IReadOnlyList<MenuCapture> english, IReadOnlyList<MenuCapture> german)
++    public static List<MenuIssue> Compare(IReadOnlyList<MenuCapture> english, IReadOnlyList<MenuCapture> german,
++        string sourceCode = "ENU", string targetCode = "DEU")
+     {
+         var issues = new List<MenuIssue>();
+         for (int m = 0; m < Math.Max(english.Count, german.Count); m++)
+@@ -86,15 +87,15 @@ public static class HomepageMenuAudit
+                     "Menu exists in only one language"));
+                 continue;
+             }
+-            foreach (var (capture, lang) in new[] { (en, "ENU"), (de, "DEU") })
++            foreach (var (capture, lang) in new[] { (en, sourceCode), (de, targetCode) })
+                 if (!capture.Opened || !capture.Closed)
+                     issues.Add(new(name, -1, en.Label, de.Label, "", "", "FAIL", "MENU_INTERACTION",
+                         $"{lang}: {capture.Reason}"));
+             if (string.IsNullOrWhiteSpace(de.Label))
+-                issues.Add(new(name, -1, en.Label, de.Label, "", "", "FAIL", "MISSING_LABEL", "German menu label is empty"));
++                issues.Add(new(name, -1, en.Label, de.Label, "", "", "FAIL", "MISSING_LABEL", $"{targetCode} menu label is empty"));
+             if (en.Items.Count != de.Items.Count)
+                 issues.Add(new(name, -1, en.Label, de.Label, "", "", "FAIL", "ITEM_COUNT",
+-                    $"ENU has {en.Items.Count} items, DEU has {de.Items.Count}"));
++                    $"{sourceCode} has {en.Items.Count} items, {targetCode} has {de.Items.Count}"));
+             for (int i = 0; i < Math.Max(en.Items.Count, de.Items.Count); i++)
+             {
+                 var a = i < en.Items.Count ? en.Items[i] : null;
+@@ -108,18 +109,15 @@ public static class HomepageMenuAudit
+                 // Item links are locale-independent (?contextId=..., ?page=...); the locale comes from the page base.
+                 string status = "PASS", category = "MATCHED", reason = "Label present and target matches";
+                 if (string.IsNullOrWhiteSpace(b.Text))
+-                { status = "FAIL"; category = "MISSING_LABEL"; reason = "German menu item has no label"; }
++                { status = "FAIL"; category = "MISSING_LABEL"; reason = $"{targetCode} menu item has no label"; }
+                 else if (!string.Equals(a.RawHref, b.RawHref, StringComparison.OrdinalIgnoreCase) &&
+-                         !string.Equals(Localized(a.Href), b.Href, StringComparison.OrdinalIgnoreCase))
+-                { status = "FAIL"; category = "DIFFERENT_TARGET"; reason = "German item points somewhere else than the English item"; }
++                         !string.Equals(LanguageSettings.Localize(a.Href, sourceCode, targetCode), b.Href, StringComparison.OrdinalIgnoreCase))
++                { status = "FAIL"; category = "DIFFERENT_TARGET"; reason = $"{targetCode} item points somewhere else than the {sourceCode} item"; }
+                 else if (string.Equals(a.Text, b.Text, StringComparison.Ordinal))
+-                { status = "REVIEW"; category = "SAME_TEXT"; reason = "German label equals English (brand name or untranslated?)"; }
++                { status = "REVIEW"; category = "SAME_TEXT"; reason = $"{targetCode} label equals {sourceCode} (brand name or untranslated?)"; }
+                 issues.Add(new(name, i, a.Text, b.Text, a.Href, b.Href, status, category, reason));
+             }
+         }
+         return issues;
+     }
+-
+-    private static string Localized(string url) =>
+-        System.Text.RegularExpressions.Regex.Replace(url, "(?i)/ENU/", "/DEU/");
+ }
+diff --git a/Utilities/HyperlinkAudit.cs b/Utilities/HyperlinkAudit.cs
+index ff06bc9..a2affc3 100644
+--- a/Utilities/HyperlinkAudit.cs
++++ b/Utilities/HyperlinkAudit.cs
+@@ -204,7 +204,7 @@ public static class HyperlinkAudit
+ 
+     /// <summary>
+     /// Failures that are not about reachability, so a browser re-check cannot clear them
+-    /// (a German link that still points at the English locale loads fine but is still wrong).
++    /// (a target-language link that still points at the source locale loads fine but is still wrong).
+     /// </summary>
+     public static bool IsConfirmedWithoutBrowser(HyperlinkResult result) =>
+         result.Status == "FAIL" && result.Category == "LOCALIZATION_WRONG_LOCALE";
+diff --git a/Utilities/ImageAudit.cs b/Utilities/ImageAudit.cs
+new file mode 100644
+index 0000000..868b47f
+--- /dev/null
++++ b/Utilities/ImageAudit.cs
+@@ -0,0 +1,101 @@
++using System.Text.Json;
++using OpenQA.Selenium;
++
++namespace AutodeskLocalizationPilot.Utilities;
++
++public sealed record ImageItem(int Index, string Path, string Src, string Alt, string Title,
++    double Width, double Height, int NaturalWidth, bool Complete, bool Visible);
++
++public sealed record ImageIssue(string Path, string SourceSrc, string TargetSrc, string SourceAlt, string TargetAlt,
++    string Status, string Category, string Reason);
++
++/// <summary>
++/// Images on a page: they must load in the target language, keep a (translated) alt text, and preferably
++/// not come from the source-language folder (an English screenshot may contain text that needs localizing).
++/// </summary>
++public static class ImageAudit
++{
++    public static List<ImageItem> Capture(IWebDriver driver)
++    {
++        const string script = """
++            const path = el => { const p = []; for (let n = el; n && n.nodeType === 1 && n !== document.documentElement; n = n.parentElement) {
++              let i = 1; for (let s = n.previousElementSibling; s; s = s.previousElementSibling) if (s.tagName === n.tagName) i++;
++              p.unshift(n.tagName.toLowerCase() + ':nth-of-type(' + i + ')'); } return p.join('>'); };
++            const clean = t => (t || '').replace(/\s+/g, ' ').trim();
++            return JSON.stringify([...document.images].map((img, index) => {
++              const r = img.getBoundingClientRect(), s = getComputedStyle(img);
++              return { Index: index, Path: path(img), Src: img.currentSrc || img.src || '', Alt: clean(img.getAttribute('alt')),
++                Title: clean(img.getAttribute('title')), Width: r.width, Height: r.height,
++                NaturalWidth: img.naturalWidth, Complete: img.complete,
++                Visible: r.width > 0 && r.height > 0 && s.display !== 'none' && s.visibility !== 'hidden' };
++            }));
++            """;
++        var raw = ((IJavaScriptExecutor)driver).ExecuteScript(script)?.ToString();
++        return string.IsNullOrWhiteSpace(raw) ? new()
++            : JsonSerializer.Deserialize<List<ImageItem>>(raw, new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? new();
++    }
++
++    /// <summary>Broken = finished loading with no pixels. Lazy images that have not started loading are not broken.</summary>
++    public static bool IsBroken(ImageItem image) => image.Complete && image.NaturalWidth == 0 && !string.IsNullOrWhiteSpace(image.Src);
++
++    public static List<ImageIssue> Compare(IReadOnlyList<ImageItem> source, IReadOnlyList<ImageItem> target,
++        string sourceCode = "ENU", string targetCode = "DEU")
++    {
++        var issues = new List<ImageIssue>();
++        var matched = new HashSet<int>();
++        // Pair images by DOM position first, then by file name (locale folder ignored). Never by index:
++        // an extra image on one page would shift every later pair.
++        var pairs = new Dictionary<int, ImageItem>();
++        foreach (var t in target)
++        {
++            var s = source.FirstOrDefault(x => !matched.Contains(x.Index) && x.Path == t.Path);
++            if (s != null) { matched.Add(s.Index); pairs[t.Index] = s; }
++        }
++        foreach (var t in target.Where(t => !pairs.ContainsKey(t.Index)))
++        {
++            var key = FileKey(t.Src, sourceCode, targetCode);
++            var s = key.Length == 0 ? null : source.FirstOrDefault(x => !matched.Contains(x.Index) && FileKey(x.Src, sourceCode, targetCode) == key);
++            if (s != null) { matched.Add(s.Index); pairs[t.Index] = s; }
++        }
++        foreach (var t in target)
++        {
++            var s = pairs.TryGetValue(t.Index, out var p) ? p : null;
++            string status, category, reason;
++            if (IsBroken(t) && s != null && !IsBroken(s) && t.Visible)
++            { status = "FAIL"; category = "BROKEN_IMAGE"; reason = $"{targetCode} image does not load ({sourceCode} image does): {t.Src}"; }
++            else if (IsBroken(t) && s == null)
++            { status = "REVIEW"; category = "BROKEN_TARGET_ONLY_IMAGE"; reason = $"{targetCode} image without a {sourceCode} counterpart does not load: {t.Src}"; }
++            else if (IsBroken(t) && !t.Visible)
++            { status = "REVIEW"; category = "BROKEN_HIDDEN_IMAGE"; reason = $"Hidden {targetCode} image does not load: {t.Src}"; }
++            else if (IsBroken(t))
++            { status = "REVIEW"; category = "COMMON_BROKEN_IMAGE"; reason = $"Image does not load in {sourceCode} or {targetCode}: {t.Src}"; }
++            else if (s != null && HasWords(s.Alt) && string.IsNullOrWhiteSpace(t.Alt))
++            { status = "FAIL"; category = "MISSING_ALT_TEXT"; reason = $"{sourceCode} alt text '{s.Alt}' has no {targetCode} alt text"; }
++            else if (s != null && HasWords(s.Alt) && string.Equals(s.Alt, t.Alt, StringComparison.Ordinal))
++            { status = "REVIEW"; category = "UNTRANSLATED_ALT_TEXT"; reason = $"Alt text identical to {sourceCode}: '{t.Alt}'"; }
++            else if (LanguageSettings.HasLocale(t.Src, sourceCode))
++            { status = "REVIEW"; category = "SOURCE_LANGUAGE_IMAGE"; reason = $"{targetCode} page shows the {sourceCode} image (check it has no text to translate): {t.Src}"; }
++            else
++            { status = "PASS"; category = "OK"; reason = "Image loads; alt text present and localized"; }
++            issues.Add(new ImageIssue(t.Path, s?.Src ?? "", t.Src, s?.Alt ?? "", t.Alt, status, category, reason));
++        }
++        foreach (var s in source.Where(s => !matched.Contains(s.Index) && s.Visible))
++            issues.Add(new ImageIssue(s.Path, s.Src, "", s.Alt, "", "REVIEW", "SOURCE_ONLY_IMAGE",
++                $"{sourceCode} image has no {targetCode} counterpart"));
++        return issues;
++    }
++
++    /// <summary>Image identity across languages: host + path with the locale folder replaced.</summary>
++    private static string FileKey(string src, string sourceCode, string targetCode)
++    {
++        if (!Uri.TryCreate(src, UriKind.Absolute, out var uri)) return "";
++        var path = LanguageSettings.Localize(uri.AbsolutePath, targetCode, "{locale}");
++        path = LanguageSettings.Localize(path, sourceCode, "{locale}");
++        return (uri.Host + path).ToLowerInvariant();
++    }
++
++    // Alt text worth translating: at least one word of 3+ letters (not "logo.png" or "x").
++    private static bool HasWords(string text) =>
++        !string.IsNullOrWhiteSpace(text) && System.Text.RegularExpressions.Regex.IsMatch(text, @"\p{L}{3,}") &&
++        !System.Text.RegularExpressions.Regex.IsMatch(text, @"\.(png|jpe?g|gif|svg|webp)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
++}
+diff --git a/Utilities/LanguageSettings.cs b/Utilities/LanguageSettings.cs
+new file mode 100644
+index 0000000..6fb0117
+--- /dev/null
++++ b/Utilities/LanguageSettings.cs
+@@ -0,0 +1,71 @@
++using System.Text.Json;
++using System.Text.RegularExpressions;
++
++namespace AutodeskLocalizationPilot.Utilities;
++
++/// <summary>One help-site language. <see cref="Code"/> is the help site's locale code (ENU, DEU, ITA, ...).</summary>
++public sealed record LocaleInfo(string Code, string Culture, string Name, string NativeName, string TranslatorCode,
++    string ExpectedTranslations = "", bool Enabled = true, bool ApprovedTranslationsReviewed = false,
++    string[]? EnglishOnlyBooks = null)
++{
++    /// <summary>
++    /// Prefix for output files, e.g. "german" → german.json, german-navigation.json (unchanged from the German-only version).
++    /// Characters that are awkward in file names are replaced: "Chinese (Simplified)" → "chinese-simplified".
++    /// </summary>
++    public string FilePrefix => Regex.Replace(Name.ToLowerInvariant(), @"[^\p{L}\p{N}]+", "-").Trim('-');
++    public override string ToString() => Code;
++}
++
++/// <summary>Languages to validate, read from languages.json. Adding a language is a configuration change only.</summary>
++public sealed class LanguageSettings
++{
++    public string BaseUrl { get; set; } = "https://help.autodesk.com/";
++    public string Product { get; set; } = "ACD";
++    public string Year { get; set; } = "2027";
++    public LocaleInfo Source { get; set; } = new("ENU", "en", "English", "English (US)", "en");
++    public List<LocaleInfo> Targets { get; set; } = new();
++
++    /// <summary>Used when languages.json is missing: the original English → German pilot.</summary>
++    public static LanguageSettings Default => new()
++    {
++        Targets = { new LocaleInfo("DEU", "de", "German", "Deutsch", "de", "TestData/de-DE.json", ApprovedTranslationsReviewed: true) }
++    };
++
++    public static LanguageSettings Load(string path)
++    {
++        if (!File.Exists(path)) return Default;
++        var settings = JsonSerializer.Deserialize<LanguageSettings>(File.ReadAllText(path),
++            new JsonSerializerOptions { PropertyNameCaseInsensitive = true, ReadCommentHandling = JsonCommentHandling.Skip })
++            ?? throw new InvalidOperationException($"Cannot read {path}");
++        if (settings.Targets.Count == 0) throw new InvalidOperationException($"{path} lists no target languages");
++        var duplicate = settings.Targets.GroupBy(t => t.Code, StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1);
++        if (duplicate != null) throw new InvalidOperationException($"{path} lists language {duplicate.Key} twice");
++        return settings;
++    }
++
++    /// <summary>
++    /// Languages for this run. <paramref name="filter"/> is the LANGUAGES environment variable:
++    /// empty = all Enabled targets; "all" = every target; "DEU,ITA" = those codes (unknown codes are an error).
++    /// </summary>
++    public IReadOnlyList<LocaleInfo> Selected(string? filter)
++    {
++        if (string.IsNullOrWhiteSpace(filter)) return Targets.Where(t => t.Enabled).ToList();
++        if (filter.Trim().Equals("all", StringComparison.OrdinalIgnoreCase)) return Targets.ToList();
++        var codes = filter.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
++        var unknown = codes.Where(c => !Targets.Any(t => t.Code.Equals(c, StringComparison.OrdinalIgnoreCase))).ToList();
++        if (unknown.Count > 0)
++            throw new InvalidOperationException($"LANGUAGES contains unknown code(s) {string.Join(", ", unknown)}; " +
++                $"configured: {string.Join(", ", Targets.Select(t => t.Code))}");
++        return Targets.Where(t => codes.Contains(t.Code, StringComparer.OrdinalIgnoreCase)).ToList();
++    }
++
++    public string HomeUrl(LocaleInfo locale) => $"{BaseUrl.TrimEnd('/')}/view/{Product}/{Year}/{locale.Code}/";
++
++    /// <summary>Swaps the locale segment of a help URL: /cloudhelp/2027/ENU/... → /cloudhelp/2027/ITA/...</summary>
++    public static string Localize(string url, string fromCode, string toCode) =>
++        Regex.Replace(url ?? "", $"(?i)/{Regex.Escape(fromCode)}(?=/|$|\\?)", "/" + toCode);
++
++    /// <summary>True when the URL path contains the given locale segment.</summary>
++    public static bool HasLocale(string url, string code) =>
++        Regex.IsMatch(url ?? "", $"(?i)/{Regex.Escape(code)}(/|$|\\?)");
++}
+diff --git a/Utilities/LayoutAudit.cs b/Utilities/LayoutAudit.cs
+index c28bbee..5d48448 100644
+--- a/Utilities/LayoutAudit.cs
++++ b/Utilities/LayoutAudit.cs
+@@ -17,7 +17,7 @@ public sealed record LayoutSnapshot(
+     string Url, int ViewportWidth, double DocumentWidth, List<LayoutElement> Elements);
+ 
+ public sealed record LayoutIssue(
+-    string EnglishPath, string EnglishText, string GermanText,
++    string EnglishPath, string EnglishText, string TargetText,
+     string Check, string Status, string Details);
+ 
+ public sealed class LayoutSettings
+@@ -114,7 +114,8 @@ public static class LayoutAudit
+     }
+ 
+     public static List<LayoutIssue> Compare(
+-        LayoutSnapshot english, LayoutSnapshot german, LayoutSettings? settings = null)
++        LayoutSnapshot english, LayoutSnapshot german, LayoutSettings? settings = null,
++        string sourceCode = "ENU", string targetCode = "DEU")
+     {
+         settings ??= new LayoutSettings();
+         var issues = new List<LayoutIssue>();
+@@ -125,11 +126,11 @@ public static class LayoutAudit
+             var delta = Math.Abs(english.ViewportWidth - german.ViewportWidth);
+             issues.Add(new LayoutIssue("", "", "", "VIEWPORT_WIDTH",
+                 delta <= settings.ScrollbarTolerancePx ? "REVIEW" : "FAIL",
+-                $"English={english.ViewportWidth}, German={german.ViewportWidth}, delta={delta}px"));
++                $"{sourceCode}={english.ViewportWidth}, {targetCode}={german.ViewportWidth}, delta={delta}px"));
+         }
+         if (german.DocumentWidth > german.ViewportWidth + settings.OverflowTolerancePx)
+             issues.Add(new LayoutIssue("", "", "", "DOCUMENT_HORIZONTAL_OVERFLOW", "FAIL",
+-                $"German document width={german.DocumentWidth}, viewport={german.ViewportWidth}"));
++                $"{targetCode} document width={german.DocumentWidth}, viewport={german.ViewportWidth}"));
+ 
+         // Exact DOM paths provide high-confidence element correspondence.
+         // Unmatched paths are reported for review rather than guessed from text similarity.
+@@ -142,7 +143,7 @@ public static class LayoutAudit
+             if (!germanByPath.TryGetValue(en.Path, out var de))
+             {
+                 issues.Add(new LayoutIssue(en.Path, en.Text, "", "ELEMENT_MAPPING", "REVIEW",
+-                    "No German element at the same DOM path. Verify page structure before judging alignment."));
++                    $"No {targetCode} element at the same DOM path. Verify page structure before judging alignment."));
+                 continue;
+             }
+             matched.Add(de.Path);
+@@ -153,16 +154,16 @@ public static class LayoutAudit
+             }
+             if (settings.RequireSameTextAlignment)
+                 Check("TEXT_ALIGN", en.TextAlign == de.TextAlign,
+-                    $"ENU={en.TextAlign}; DEU={de.TextAlign}");
++                    $"{sourceCode}={en.TextAlign}; {targetCode}={de.TextAlign}");
+             if (settings.RequireSameVerticalAlignment)
+                 Check("VERTICAL_ALIGN", en.VerticalAlign == de.VerticalAlign,
+-                    $"ENU={en.VerticalAlign}; DEU={de.VerticalAlign}");
++                    $"{sourceCode}={en.VerticalAlign}; {targetCode}={de.VerticalAlign}");
+             if (settings.RequireSameFontWeight)
+                 Check("FONT_WEIGHT", en.FontWeight == de.FontWeight,
+-                    $"ENU={en.FontWeight}; DEU={de.FontWeight}");
++                    $"{sourceCode}={en.FontWeight}; {targetCode}={de.FontWeight}");
+             var fontDelta = Math.Abs(ParsePixels(en.FontSize) - ParsePixels(de.FontSize));
+             Check("FONT_SIZE", fontDelta <= settings.FontSizeTolerancePx,
+-                $"ENU={en.FontSize}; DEU={de.FontSize}; delta={fontDelta:F1}px");
++                $"{sourceCode}={en.FontSize}; {targetCode}={de.FontSize}; delta={fontDelta:F1}px");
+             // Inline-flow positions move when preceding translated text changes width.
+             // A position shift alone is not a defect: validate the containing layout
+             // and actual glyph overlap separately in UiLayoutAudit.
+@@ -179,28 +180,28 @@ public static class LayoutAudit
+                 : Math.Abs(enInset - deInset);
+             if (inlineFlow)
+                 Check("HORIZONTAL_POSITION", true,
+-                    $"Inline flow: ENU={en.X:F1}px; DEU={de.X:F1}px; " +
++                    $"Inline flow: {sourceCode}={en.X:F1}px; {targetCode}={de.X:F1}px; " +
+                     $"position shift is content-dependent; inspect overlap/overflow separately.");
+             else
+                 Check("HORIZONTAL_POSITION", relativeDelta <= settings.PositionTolerancePx,
+                     $"Parent-relative {(rightAligned ? "right" : "left")} inset: " +
+-                    $"ENU={(rightAligned ? enRightInset : enInset):F1}px; " +
+-                    $"DEU={(rightAligned ? deRightInset : deInset):F1}px; delta={relativeDelta:F1}px");
++                    $"{sourceCode}={(rightAligned ? enRightInset : enInset):F1}px; " +
++                    $"{targetCode}={(rightAligned ? deRightInset : deInset):F1}px; delta={relativeDelta:F1}px");
+             // Y coordinates may legitimately shift due to preceding translated text wrapping.
+             var yDelta = Math.Abs(en.Y - de.Y);
+             Check("VERTICAL_POSITION", yDelta <= settings.PositionTolerancePx,
+-                $"ENU={en.Y:F1}px; DEU={de.Y:F1}px; delta={yDelta:F1}px", "REVIEW");
+-            // Only clipping introduced by the German page is a localization defect.
++                $"{sourceCode}={en.Y:F1}px; {targetCode}={de.Y:F1}px; delta={yDelta:F1}px", "REVIEW");
++            // Only clipping introduced by the target page is a localization defect.
+             Check("TEXT_CLIPPING", !(de.IsClipped && !en.IsClipped),
+-                $"ENU clipped={en.IsClipped}; DEU clipped={de.IsClipped}; scroll={de.ScrollWidth}x{de.ScrollHeight}; " +
++                $"{sourceCode} clipped={en.IsClipped}; {targetCode} clipped={de.IsClipped}; scroll={de.ScrollWidth}x{de.ScrollHeight}; " +
+                 $"client={de.ClientWidth}x{de.ClientHeight}");
+             if (settings.FlagAdditionalWrappingForReview)
+                 Check("TEXT_WRAPPING", de.EstimatedLines <= en.EstimatedLines,
+-                    $"ENU estimated lines={en.EstimatedLines}; DEU={de.EstimatedLines}", "REVIEW");
++                    $"{sourceCode} estimated lines={en.EstimatedLines}; {targetCode}={de.EstimatedLines}", "REVIEW");
+         }
+         foreach (var de in german.Elements.Where(x => !matched.Contains(x.Path)))
+-            issues.Add(new LayoutIssue("", "", de.Text, "EXTRA_GERMAN_ELEMENT", "REVIEW",
+-                $"German DOM path={de.Path} has no matching English path."));
++            issues.Add(new LayoutIssue("", "", de.Text, "EXTRA_TARGET_ELEMENT", "REVIEW",
++                $"{targetCode} DOM path={de.Path} has no matching {sourceCode} path."));
+         return issues;
+     }
+ 
+@@ -215,9 +216,9 @@ public static class LayoutAudit
+     {
+         static string Esc(string? s) => "\"" + (s ?? "").Replace("\"", "\"\"") + "\"";
+         using var writer = new StreamWriter(path, false, new UTF8Encoding(true));
+-        writer.WriteLine("EnglishPath,EnglishText,GermanText,Check,Status,Details");
++        writer.WriteLine("EnglishPath,EnglishText,TargetText,Check,Status,Details");
+         foreach (var issue in issues)
+             writer.WriteLine(string.Join(",", Esc(issue.EnglishPath), Esc(issue.EnglishText),
+-                Esc(issue.GermanText), Esc(issue.Check), Esc(issue.Status), Esc(issue.Details)));
++                Esc(issue.TargetText), Esc(issue.Check), Esc(issue.Status), Esc(issue.Details)));
+     }
+ }
+diff --git a/Utilities/NavigationAudit.cs b/Utilities/NavigationAudit.cs
+index 2e9f9e8..2f9677f 100644
+--- a/Utilities/NavigationAudit.cs
++++ b/Utilities/NavigationAudit.cs
+@@ -192,11 +192,11 @@ public static class NavigationAudit
+ 
+     /// <summary>
+     /// Checks the topic link behind every navigation node in both languages, using HTTP results keyed by
+-    /// absolute URL. The German node must point at the German copy of the English topic and must load.
++    /// absolute URL. The target-language node must point at its own copy of the source topic and must load.
+     /// </summary>
+     public static List<NavigationIssue> CompareLinks(IReadOnlyList<NavigationItem> english,
+         IReadOnlyList<NavigationItem> target, string origin, IReadOnlyDictionary<string, HyperlinkCheck> checks,
+-        LocalizationScope? scope = null)
++        LocalizationScope? scope = null, string sourceCode = "ENU", string targetCode = "DEU")
+     {
+         var de = target.GroupBy(x => x.Id).ToDictionary(g => g.Key, g => g.First());
+         var results = new List<NavigationIssue>();
+@@ -212,28 +212,28 @@ public static class NavigationAudit
+             string status, category, reason;
+             if (scope?.IsEnglishOnly(enUrl) == true)
+             {
+-                // English-only book: the German node is expected to open the English topic.
++                // English-only book: the target node is expected to open the source topic.
+                 if (t == "FAIL" || e == "FAIL")
+                 { status = "REVIEW"; category = "ENGLISH_ONLY_LINK_BROKEN"; reason = $"English-only topic fails (HTTP {tc?.HttpStatus ?? ec?.HttpStatus}): {deUrl}"; }
+                 else if (t == "SKIP")
+                 { status = "SKIP"; category = "LINK_INCONCLUSIVE"; reason = tc?.Reason ?? "not checked"; }
+                 else
+-                { status = "PASS"; category = "ENGLISH_ONLY_BY_DESIGN"; reason = $"Book '{LocalizationScope.Book(enUrl)}' is published in English only; German node opens it"; }
++                { status = "PASS"; category = "ENGLISH_ONLY_BY_DESIGN"; reason = $"Book '{LocalizationScope.Book(enUrl)}' is published in English only; {targetCode} node opens it"; }
+                 results.Add(new NavigationIssue(a.Id, a.Text, b.Text, status, category, reason));
+                 continue;
+             }
+-            if (System.Text.RegularExpressions.Regex.IsMatch(new Uri(deUrl).AbsolutePath, "(?i)/ENU/"))
+-            { status = "FAIL"; category = "LINK_WRONG_LOCALE"; reason = $"German node links to the English topic: {deUrl}"; }
++            if (LanguageSettings.HasLocale(new Uri(deUrl).AbsolutePath, sourceCode))
++            { status = "FAIL"; category = "LINK_WRONG_LOCALE"; reason = $"{targetCode} node links to the {sourceCode} topic: {deUrl}"; }
+             else if (e == "PASS" && t == "FAIL")
+-            { status = "FAIL"; category = "LINK_BROKEN_IN_GERMAN"; reason = $"German topic fails (HTTP {tc?.HttpStatus}); English works: {deUrl}"; }
++            { status = "FAIL"; category = "LINK_BROKEN_IN_TARGET"; reason = $"{targetCode} topic fails (HTTP {tc?.HttpStatus}); {sourceCode} works: {deUrl}"; }
+             else if (e == "FAIL" && t == "FAIL")
+             { status = "FAIL"; category = "LINK_BROKEN_IN_BOTH"; reason = $"Topic fails in both languages (HTTP {ec?.HttpStatus}/{tc?.HttpStatus}): {enUrl}"; }
+             else if (e == "FAIL")
+-            { status = "REVIEW"; category = "LINK_BROKEN_IN_ENGLISH"; reason = $"English topic fails (HTTP {ec?.HttpStatus}); German works: {enUrl}"; }
++            { status = "REVIEW"; category = "LINK_BROKEN_IN_SOURCE"; reason = $"{sourceCode} topic fails (HTTP {ec?.HttpStatus}); {targetCode} works: {enUrl}"; }
+             else if (e == "SKIP" || t == "SKIP")
+             { status = "SKIP"; category = "LINK_INCONCLUSIVE"; reason = $"ENU: {ec?.Reason ?? "not checked"}; DEU: {tc?.Reason ?? "not checked"}"; }
+-            else if (!string.Equals(PagePairAudit.Localize(enUrl), deUrl, StringComparison.OrdinalIgnoreCase))
+-            { status = "REVIEW"; category = "LINK_DIFFERENT_TOPIC"; reason = $"German node points to a different topic file: {deUrl}"; }
++            else if (!string.Equals(LanguageSettings.Localize(enUrl, sourceCode, targetCode), deUrl, StringComparison.OrdinalIgnoreCase))
++            { status = "REVIEW"; category = "LINK_DIFFERENT_TOPIC"; reason = $"{targetCode} node points to a different topic file: {deUrl}"; }
+             else
+             { status = "PASS"; category = "LINK_OK"; reason = "Topic loads in both languages"; }
+             results.Add(new NavigationIssue(a.Id, a.Text, b.Text, status, category, reason));
+@@ -242,7 +242,7 @@ public static class NavigationAudit
+     }
+ 
+     public static List<NavigationIssue> Compare(IReadOnlyList<NavigationItem> english,
+-        IReadOnlyList<NavigationItem> target)
++        IReadOnlyList<NavigationItem> target, string sourceCode = "ENU", string targetCode = "DEU")
+     {
+         if (english.Count == 0 || target.Count == 0)
+             throw new InvalidOperationException(
+@@ -260,7 +260,7 @@ public static class NavigationAudit
+             else if (a.ParentId != b.ParentId || a.Expandable != b.Expandable)
+             { status = "FAIL"; category = "HIERARCHY_MISMATCH"; reason = "Parent or expandable state differs"; }
+             else if (a.ExpandStatus == "FAIL" || a.CollapseStatus == "FAIL" || b.ExpandStatus == "FAIL" || b.CollapseStatus == "FAIL")
+-            { status = "FAIL"; category = "INTERACTION_FAILURE"; reason = $"ENU: {a.Reason}; target: {b.Reason}"; }
++            { status = "FAIL"; category = "INTERACTION_FAILURE"; reason = $"{sourceCode}: {a.Reason}; {targetCode}: {b.Reason}"; }
+             else if (string.IsNullOrWhiteSpace(a.Text) || string.IsNullOrWhiteSpace(b.Text))
+             { status = "FAIL"; category = "MISSING_LABEL"; reason = "Empty navigation label"; }
+             else if (!string.IsNullOrEmpty(a.Url) != !string.IsNullOrEmpty(b.Url))
+diff --git a/Utilities/PagePairAudit.cs b/Utilities/PagePairAudit.cs
+index 1b0cf31..39f48df 100644
+--- a/Utilities/PagePairAudit.cs
++++ b/Utilities/PagePairAudit.cs
+@@ -6,7 +6,8 @@ using OpenQA.Selenium;
+ namespace AutodeskLocalizationPilot.Utilities;
+ 
+ /// <summary>A page to validate in both languages (help topic or header-menu page).</summary>
+-public sealed record PageTarget(string Id, string Name, string Kind, string EnglishUrl, string GermanUrl, bool EnglishOnly = false);
++public sealed record PageTarget(string Id, string Name, string Kind, string EnglishUrl, string TargetUrl, bool EnglishOnly = false,
++    string SourceCode = "ENU", string TargetCode = "DEU");
+ 
+ /// <summary>Everything captured from one page in one language.</summary>
+ public sealed class PageCapture
+@@ -19,26 +20,29 @@ public sealed class PageCapture
+     public LayoutSnapshot? Layout { get; set; }
+     public UiLayoutResult? Ui { get; set; }
+     public List<HyperlinkItem> Links { get; set; } = new();
++    public List<ImageItem> Images { get; set; } = new();
+     public List<string> Errors { get; } = new();
+     public bool Loaded => Page != null;
+ }
+ 
+-/// <summary>Result of comparing one page across ENU and DEU. Large snapshots are not kept.</summary>
++/// <summary>Result of comparing one page across the source and target language. Large snapshots are not kept.</summary>
+ public sealed record PagePairResult(
+     PageTarget Target,
+     string Availability, string AvailabilityCategory, string AvailabilityReason,
+-    int EnglishHttpStatus, int GermanHttpStatus, string GermanFinalUrl, string GermanTitle,
++    int EnglishHttpStatus, int TargetHttpStatus, string TargetFinalUrl, string TargetTitle,
+     bool Overflow, List<string> NewlyClipped, List<LayoutIssue> LayoutFailures,
+     List<UiLayoutIssue> NewUiIssues, bool UiComplete, string UiReason,
+-    int GermanStrings, List<string> SameAsEnglish,
+-    List<HyperlinkItem> EnglishLinks, List<HyperlinkItem> GermanLinks,
++    int TargetStrings, List<string> SameAsEnglish,
++    List<HyperlinkItem> EnglishLinks, List<HyperlinkItem> TargetLinks,
+     string Errors)
+ {
+     public string? Screenshot { get; set; }
+-    /// <summary>Text shortened on purpose with "…" (line-clamp/ellipsis) that is new in German: review, not a failure.</summary>
++    /// <summary>Text shortened on purpose with "…" (line-clamp/ellipsis) that is new in the target language: review, not a failure.</summary>
+     public List<string> TruncatedByDesign { get; init; } = new();
+-    /// <summary>Everything to mark on the German screenshot, including clipped elements.</summary>
++    /// <summary>Everything to mark on the target-language screenshot, including clipped elements.</summary>
+     public List<UiLayoutIssue> Marks { get; init; } = new();
++    /// <summary>Image checks for this page (PASS, REVIEW and FAIL rows).</summary>
++    public List<ImageIssue> Images { get; init; } = new();
+     public bool Compared => Availability == "PASS";
+ }
+ 
+@@ -49,11 +53,12 @@ public static class PagePairAudit
+     // ------------------------------------------------------------------
+ 
+     /// <summary>
+-    /// Topic pages from the navigation tree. The German URL is taken from the German tree (same node id);
+-    /// if the German node has no URL, the English URL with the locale swapped is used.
++    /// Topic pages from the navigation tree. The target URL is taken from the target tree (same node id);
++    /// if the target node has no URL, the source URL with the locale swapped is used.
+     /// </summary>
+     public static List<PageTarget> TopicTargets(IReadOnlyList<NavigationItem> english,
+-        IReadOnlyList<NavigationItem> german, string origin, LocalizationScope? scope = null)
++        IReadOnlyList<NavigationItem> german, string origin, LocalizationScope? scope = null,
++        string sourceCode = "ENU", string targetCode = "DEU")
+     {
+         var germanById = german.GroupBy(x => x.Id).ToDictionary(g => g.Key, g => g.First());
+         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+@@ -64,16 +69,17 @@ public static class PagePairAudit
+             var enUrl = Absolute(origin, en.Url);
+             if (!seen.Add(enUrl)) continue;
+             var deUrl = germanById.TryGetValue(en.Id, out var de) && !string.IsNullOrWhiteSpace(de.Url)
+-                ? Absolute(origin, de.Url) : Localize(enUrl);
++                ? Absolute(origin, de.Url) : LanguageSettings.Localize(enUrl, sourceCode, targetCode);
+             bool englishOnly = scope?.IsEnglishOnly(enUrl) == true;
+             targets.Add(new PageTarget(en.Id, en.Text, englishOnly ? "Topic (English only)" : "Topic",
+-                enUrl, englishOnly ? enUrl : deUrl, englishOnly));
++                enUrl, englishOnly ? enUrl : deUrl, englishOnly, sourceCode, targetCode));
+         }
+         return targets;
+     }
+ 
+-    /// <summary>Header-menu pages (Quick References etc.), English and German item by item.</summary>
+-    public static List<PageTarget> MenuTargets(IReadOnlyList<MenuCapture> english, IReadOnlyList<MenuCapture> german)
++    /// <summary>Header-menu pages (Quick References etc.), source and target language item by item.</summary>
++    public static List<PageTarget> MenuTargets(IReadOnlyList<MenuCapture> english, IReadOnlyList<MenuCapture> german,
++        string sourceCode = "ENU", string targetCode = "DEU")
+     {
+         var targets = new List<PageTarget>();
+         for (int m = 0; m < Math.Min(english.Count, german.Count); m++)
+@@ -82,7 +88,7 @@ public static class PagePairAudit
+                 var a = english[m].Items[i];
+                 var b = german[m].Items[i];
+                 if (string.IsNullOrWhiteSpace(a.Href) || string.IsNullOrWhiteSpace(b.Href)) continue;
+-                targets.Add(new PageTarget($"menu{m}-{i}", $"{english[m].Label} › {a.Text}", "Menu page", a.Href, b.Href));
++                targets.Add(new PageTarget($"menu{m}-{i}", $"{english[m].Label} › {a.Text}", "Menu page", a.Href, b.Href, false, sourceCode, targetCode));
+             }
+         return targets;
+     }
+@@ -103,7 +109,8 @@ public static class PagePairAudit
+             ? abs.ToString()
+             : new Uri(new Uri(origin), url).ToString();
+ 
+-    public static string Localize(string url) => Regex.Replace(url, "(?i)/ENU(?=/|$)", "/DEU");
++    [Obsolete("Use LanguageSettings.Localize(url, from, to).")]
++    public static string Localize(string url) => LanguageSettings.Localize(url, "ENU", "DEU");
+ 
+     // ------------------------------------------------------------------
+     // Capture
+@@ -143,6 +150,7 @@ public static class PagePairAudit
+         Try(capture, "UI layout scan", () => capture.Ui = UiLayoutAudit.Capture(driver, url, language, outputDirectory,
+             CopyWithoutScreenshot(uiOptions)));
+         Try(capture, "Link capture", () => capture.Links = HyperlinkAudit.Capture(driver, language));
++        Try(capture, "Image capture", () => capture.Images = ImageAudit.Capture(driver));
+         return capture;
+     }
+ 
+@@ -201,14 +209,15 @@ public static class PagePairAudit
+         bool enBroken = en.HttpStatus >= 400 || LooksLikeErrorPage(en.Title) || (!en.Loaded && en.Errors.Any(e => e.StartsWith("Navigation failed")));
+         bool deBroken = de.HttpStatus >= 400 || LooksLikeErrorPage(de.Title) || (!de.Loaded && de.Errors.Any(e => e.StartsWith("Navigation failed")));
+         string availability, category, reason;
++        string src = target.SourceCode, tgt = target.TargetCode;
+         if (deBroken && !enBroken)
+-        { availability = "FAIL"; category = "LOCALIZATION_PAGE_MISSING"; reason = $"English page loads, German page is broken (HTTP {Show(de.HttpStatus)}, '{de.Title}')"; }
++        { availability = "FAIL"; category = "LOCALIZATION_PAGE_MISSING"; reason = $"{src} page loads, {tgt} page is broken (HTTP {Show(de.HttpStatus)}, '{de.Title}')"; }
+         else if (deBroken)
+-        { availability = "FAIL"; category = "COMMON_PAGE_MISSING"; reason = $"Page is broken in both languages (ENU HTTP {Show(en.HttpStatus)}, DEU HTTP {Show(de.HttpStatus)})"; }
++        { availability = "FAIL"; category = "COMMON_PAGE_MISSING"; reason = $"Page is broken in both languages ({src} HTTP {Show(en.HttpStatus)}, {tgt} HTTP {Show(de.HttpStatus)})"; }
+         else if (enBroken)
+-        { availability = "REVIEW"; category = "SOURCE_PAGE_MISSING"; reason = $"English page shows '{en.Title}' (HTTP {Show(en.HttpStatus)}, opened as {en.FinalUrl}); German page loads"; }
+-        else if (Regex.IsMatch(de.FinalUrl ?? "", "(?i)/ENU(/|$)") && !Regex.IsMatch(de.Url ?? "", "(?i)/ENU(/|$)"))
+-        { availability = "FAIL"; category = "WRONG_LOCALE_REDIRECT"; reason = $"German page redirected to English: {de.FinalUrl}"; }
++        { availability = "REVIEW"; category = "SOURCE_PAGE_MISSING"; reason = $"{src} page shows '{en.Title}' (HTTP {Show(en.HttpStatus)}, opened as {en.FinalUrl}); {tgt} page loads"; }
++        else if (LanguageSettings.HasLocale(de.FinalUrl, src) && !LanguageSettings.HasLocale(de.Url, src))
++        { availability = "FAIL"; category = "WRONG_LOCALE_REDIRECT"; reason = $"{tgt} page redirected to {src}: {de.FinalUrl}"; }
+         else if (!en.Loaded || !de.Loaded)
+         { availability = "REVIEW"; category = "CAPTURE_ERROR"; reason = "Page loaded but could not be captured: " + string.Join("; ", en.Errors.Concat(de.Errors)); }
+         else
+@@ -218,6 +227,7 @@ public static class PagePairAudit
+         var newUi = new List<UiLayoutIssue>();
+         var marks = new List<UiLayoutIssue>();
+         var truncated = new List<string>();
++        var images = new List<ImageIssue>();
+         var clipped = new List<string>();
+         var sameText = new List<string>();
+         bool overflow = false, uiComplete = true;
+@@ -243,8 +253,8 @@ public static class PagePairAudit
+             foreach (var path in PageAudit.NewlyClipped(enPage, dePage)) AddClipped(path, ClippedText(dePage, path));
+             if (en.Layout != null && de.Layout != null)
+             {
+-                var layout = LayoutAudit.Compare(en.Layout, de.Layout, layoutSettings).Where(x => x.Status == "FAIL").ToList();
+-                foreach (var issue in layout.Where(x => x.Check == "TEXT_CLIPPING")) AddClipped(issue.EnglishPath, issue.GermanText);
++                var layout = LayoutAudit.Compare(en.Layout, de.Layout, layoutSettings, src, tgt).Where(x => x.Status == "FAIL").ToList();
++                foreach (var issue in layout.Where(x => x.Check == "TEXT_CLIPPING")) AddClipped(issue.EnglishPath, issue.TargetText);
+                 layoutFailures = layout.Where(x => x.Check != "TEXT_CLIPPING").ToList();
+             }
+             if (en.Ui != null && de.Ui != null)
+@@ -254,11 +264,12 @@ public static class PagePairAudit
+                 foreach (var issue in ui.Where(IsClipping)) AddClipped(issue.Path, issue.Element);
+                 newUi = ui.Where(x => !IsClipping(x)).ToList();
+                 uiComplete = en.Ui.Complete && de.Ui.Complete;
+-                uiReason = $"ENU: {en.Ui.Reason}; DEU: {de.Ui.Reason}";
++                uiReason = $"{src}: {en.Ui.Reason}; {tgt}: {de.Ui.Reason}";
+             }
+             string Show(KeyValuePair<string, string> kv) => string.IsNullOrWhiteSpace(kv.Value) ? kv.Key : $"\"{Shorten(kv.Value)}\"";
+             clipped = clippedByPath.Select(Show).ToList();
+             truncated = truncatedByPath.Select(Show).ToList();
++            images = ImageAudit.Compare(en.Images, de.Images, src, tgt);
+             germanStrings = dePage.TryGetProperty("strings", out var s) && s.ValueKind == JsonValueKind.Array ? s.GetArrayLength() : 0;
+             try
+             {
+@@ -271,8 +282,8 @@ public static class PagePairAudit
+             en.HttpStatus, de.HttpStatus, de.FinalUrl ?? "", de.Title ?? "",
+             overflow, clipped, layoutFailures, newUi, uiComplete, uiReason,
+             germanStrings, sameText, en.Links, de.Links,
+-            string.Join("; ", en.Errors.Select(e => "ENU " + e).Concat(de.Errors.Select(e => "DEU " + e))))
+-        { Marks = marks, TruncatedByDesign = truncated };
++            string.Join("; ", en.Errors.Select(e => src + " " + e).Concat(de.Errors.Select(e => tgt + " " + e))))
++        { Marks = marks, TruncatedByDesign = truncated, Images = images };
+     }
+ 
+     /// <summary>English-only page: only checked for loading; nothing to compare across languages.</summary>
+@@ -320,7 +331,7 @@ public static class PagePairAudit
+ 
+     /// <summary>
+     /// Validates every target with <paramref name="workers"/> browsers in parallel.
+-    /// For a page with layout problems, a highlighted screenshot of the German page is saved (up to <paramref name="maxScreenshots"/>).
++    /// For a page with layout problems, a highlighted screenshot of the target-language page is saved (up to <paramref name="maxScreenshots"/>).
+     /// </summary>
+     public static List<PagePairResult> Crawl(IReadOnlyList<PageTarget> targets, int workers,
+         Func<IWebDriver> createDriver, UiLayoutOptions uiOptions, string outputDirectory,
+@@ -347,14 +358,14 @@ public static class PagePairAudit
+                     PagePairResult result;
+                     try
+                     {
+-                        var en = Capture(driver, item.Target.EnglishUrl, "ENU", uiOptions, outputDirectory);
++                        var en = Capture(driver, item.Target.EnglishUrl, item.Target.SourceCode, uiOptions, outputDirectory);
+                         // English-only pages are opened once.
+-                        var de = item.Target.EnglishOnly ? en : Capture(driver, item.Target.GermanUrl, "DEU", uiOptions, outputDirectory);
++                        var de = item.Target.EnglishOnly ? en : Capture(driver, item.Target.TargetUrl, item.Target.TargetCode, uiOptions, outputDirectory);
+                         result = Compare(item.Target, en, de);
+                         if (HasLayoutProblem(result) && Interlocked.Increment(ref screenshots) <= maxScreenshots)
+                         {
+-                            // Still on the German page: mark the new findings and take a screenshot.
+-                            var path = Path.Combine(screenshotDir, $"{screenshots:000}-{Safe(item.Target.Id)}-DEU.png");
++                            // Still on the target page: mark the new findings and take a screenshot.
++                            var path = Path.Combine(screenshotDir, $"{screenshots:000}-{Safe(item.Target.Id)}-{item.Target.TargetCode}.png");
+                             if (UiLayoutAudit.HighlightAndScreenshot(driver, result.Marks, path))
+                                 result.Screenshot = path;
+                         }
+diff --git a/Utilities/TranslationAudit.cs b/Utilities/TranslationAudit.cs
+index 5a541e4..0b38c4a 100644
+--- a/Utilities/TranslationAudit.cs
++++ b/Utilities/TranslationAudit.cs
+@@ -4,8 +4,8 @@ using System.Text.Json;
+ namespace AutodeskLocalizationPilot.Utilities;
+ 
+ public sealed record TranslationResult(
+-    string English, string ExpectedGerman, string ActualGerman,
+-    string Status, string EnglishPath, string GermanPath)
++    string English, string ExpectedTranslation, string ActualTranslation,
++    string Status, string EnglishPath, string TargetPath)
+ {
+     public string MatchMethod { get; init; } = "";
+     public string Diagnostic { get; init; } = "";
+@@ -18,13 +18,19 @@ public static class TranslationAudit
+         public string NormalizedHref { get; } = NormalizeHref(Href);
+     }
+ 
++    /// <summary>
++    /// Pairs every source string with its target-language element and classifies it.
++    /// <paramref name="translations"/> is the machine-translation reference (review only).
++    /// <paramref name="approved"/> holds approved translations (TestData/&lt;culture&gt;.json): for those strings the
++    /// target text must match exactly, otherwise the result is <c>INCORRECT_TRANSLATION</c> or <c>MISSING_TRANSLATION</c>.
++    /// </summary>
+     public static List<TranslationResult> Compare(JsonElement english, JsonElement german,
+-        Dictionary<string, string> translations)
++        Dictionary<string, string> translations, IReadOnlyDictionary<string, string>? approved = null)
+     {
+         var en = Extract(english);
+         var de = Extract(german);
+         if (de.Count == 0)
+-            throw new InvalidOperationException("No German strings extracted; inspect german.json and page readiness.");
++            throw new InvalidOperationException("No target-language strings extracted; inspect the target page JSON and page readiness.");
+         var used = new HashSet<int>();
+         var output = new List<TranslationResult>();
+         foreach (var source in en)
+@@ -35,14 +41,23 @@ public static class TranslationAudit
+             Item? match = null;
+             string method = "", diagnostic = "";
+             var available = de.Where(x => !used.Contains(x.Index)).ToList();
++            string? approvedText = null;
++            bool isApproved = approved != null && approved.TryGetValue(source.Text, out approvedText) && !string.IsNullOrWhiteSpace(approvedText);
++            // An approved string is looked up by its approved text first, so a shifted DOM position
++            // (e.g. an extra element earlier on the target page) cannot pair it with the wrong element.
++            if (isApproved && source.Kind != "navigation")
++            {
++                match = available.FirstOrDefault(x => x.Kind == source.Kind && ExactEqual(x.Text, approvedText!));
++                if (match != null) method = "APPROVED_TEXT";
++            }
+             // Navigation IDs survive translation and are more reliable than nth-of-type paths.
+-            if (source.Kind == "navigation" && !string.IsNullOrWhiteSpace(source.Key))
++            if (match == null && source.Kind == "navigation" && !string.IsNullOrWhiteSpace(source.Key))
+             {
+                 var candidates = available.Where(x => x.Kind == "navigation" && x.Key == source.Key).ToList();
+                 if (candidates.Count == 1) { match = candidates[0]; method = "NAVIGATION_ID"; }
+                 else diagnostic = candidates.Count > 1
+-                    ? "Duplicate navigation ID in German snapshot; ambiguous match"
+-                    : "Navigation ID not found in target snapshot; check German DOM and capture timing";
++                    ? "Duplicate navigation ID in target snapshot; ambiguous match"
++                    : "Navigation ID not found in target snapshot; check target DOM and capture timing";
+             }
+             if (match == null && source.Kind != "navigation" && !string.IsNullOrWhiteSpace(source.Href))
+             {
+@@ -68,11 +83,27 @@ public static class TranslationAudit
+             }
+             if (match != null) used.Add(match.Index);
+             string status;
+-            if (match == null)
++            if (isApproved) expected = approvedText!;
++            if (isApproved && (match == null || string.IsNullOrWhiteSpace(match.Text)))
++            {
++                status = "APPROVED_NOT_FOUND_REVIEW";
++                diagnostic = $"Approved translation '{approvedText}' expected, but no target element was matched; check the page";
++            }
++            else if (isApproved)
++            {
++                // Approved translations are an oracle: a mismatch is a defect, not a review item.
++                if (ExactEqual(match!.Text, approvedText!)) status = "APPROVED_MATCH";
++                else if (ExactEqual(match.Text, source.Text) && !ExactEqual(approvedText!, source.Text))
++                { status = "MISSING_TRANSLATION"; diagnostic = $"Still in the source language; approved translation is '{approvedText}'"; }
++                else
++                { status = "INCORRECT_TRANSLATION"; diagnostic = $"Expected approved translation '{approvedText}'"; }
++                method = string.IsNullOrEmpty(method) ? "APPROVED" : method;
++            }
++            else if (match == null)
+             {
+                 status = "EXTRACTION_MISSING_REVIEW";
+                 diagnostic = string.IsNullOrEmpty(diagnostic)
+-                    ? "No reliable matching German element found; verify capture and page structure"
++                    ? "No reliable matching target element found; verify capture and page structure"
+                     : diagnostic;
+             }
+             else if (string.IsNullOrWhiteSpace(match.Text))
+@@ -92,8 +123,8 @@ public static class TranslationAudit
+             { MatchMethod = method, Diagnostic = diagnostic });
+         }
+         foreach (var target in de.Where(x => !used.Contains(x.Index)))
+-            output.Add(new TranslationResult("", "", target.Text, "UNMATCHED_GERMAN_REVIEW", "", target.Path)
+-            { Diagnostic = "German string not associated with an English element" });
++            output.Add(new TranslationResult("", "", target.Text, "UNMATCHED_TARGET_REVIEW", "", target.Path)
++            { Diagnostic = "Target string not associated with a source element" });
+         return output;
+     }
+ 
+@@ -122,10 +153,17 @@ public static class TranslationAudit
+             ? value.GetString() ?? "" : "";
+ 
+     private static bool Equal(string a, string b) => Normalize(a) == Normalize(b);
++    // Approved translations: whitespace is normalized, letter case and spelling must match.
++    private static bool ExactEqual(string a, string b) =>
++        string.Join(" ", a.Normalize(NormalizationForm.FormC).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)) ==
++        string.Join(" ", b.Normalize(NormalizationForm.FormC).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+     private static string Normalize(string text) => string.Join(" ",
+         text.Normalize(NormalizationForm.FormC).Trim()
+             .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
+ 
++    /// <summary>Locale codes used by the Autodesk help site (its language menu). Only these are treated as locales in URLs.</summary>
++    internal const string HelpLocaleCodes = "ENU|CHS|CHT|CSY|DEU|ESP|FRA|HUN|ITA|JPN|KOR|PLK|PTB|RUS";
++
+     // Help URLs look like /view/ACD/2027/ENU/?guid=GUID-...: the locale sits after the
+     // product and year, and the topic identity lives in the guid query parameter.
+     internal static string NormalizeHref(string href)
+@@ -148,21 +186,33 @@ public static class TranslationAudit
+         }
+         path = path.Replace('\\', '/');
+         path = System.Text.RegularExpressions.Regex.Replace(path,
+-            @"(?i)(/cloudhelp/\d{4}/|/view/[^/]+/(?:\d{4}/)?)(ENU|DEU)(?=/|$)", "$1{locale}");
++            @"(?i)(/cloudhelp/\d{4}/|/view/[^/]+/(?:\d{4}/)?)(" + HelpLocaleCodes + @")(?=/|$)", "$1{locale}");
+         var guid = System.Text.RegularExpressions.Regex.Match(query, @"(?i)[?&]guid=([^&]+)");
+         var key = path.TrimEnd('/');
+         if (guid.Success) key += "?guid=" + Uri.UnescapeDataString(guid.Groups[1].Value);
+         return key.ToUpperInvariant();
+     }
+ 
++    /// <summary>Statuses that fail CI: only approved-translation mismatches (machine translation never fails).</summary>
++    public static bool IsFailure(TranslationResult result) => result.Status is "MISSING_TRANSLATION" or "INCORRECT_TRANSLATION";
++
++    /// <summary>Loads approved translations: a flat JSON object of source string → target string ("_comment" keys ignored).</summary>
++    public static Dictionary<string, string> LoadApproved(string path)
++    {
++        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return new();
++        var raw = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(path),
++            new JsonSerializerOptions { ReadCommentHandling = JsonCommentHandling.Skip }) ?? new();
++        return raw.Where(kv => !kv.Key.StartsWith('_')).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
++    }
++
+     public static void WriteCsv(string path, IEnumerable<TranslationResult> results)
+     {
+         static string Q(string? value) => "\"" + (value ?? "").Replace("\"", "\"\"") + "\"";
+         using var writer = new StreamWriter(path, false, new UTF8Encoding(true));
+-        writer.WriteLine("English,ExpectedGerman,ActualGerman,Status,EnglishPath,GermanPath,MatchMethod,Diagnostic");
++        writer.WriteLine("English,ExpectedTranslation,ActualTranslation,Status,EnglishPath,TargetPath,MatchMethod,Diagnostic");
+         foreach (var r in results)
+-            writer.WriteLine(string.Join(",", Q(r.English), Q(r.ExpectedGerman),
+-                Q(r.ActualGerman), Q(r.Status), Q(r.EnglishPath), Q(r.GermanPath),
++            writer.WriteLine(string.Join(",", Q(r.English), Q(r.ExpectedTranslation),
++                Q(r.ActualTranslation), Q(r.Status), Q(r.EnglishPath), Q(r.TargetPath),
+                 Q(r.MatchMethod), Q(r.Diagnostic)));
+     }
+ }
+diff --git a/Utilities/TranslationService.cs b/Utilities/TranslationService.cs
+index 18e65a2..4299c73 100644
+--- a/Utilities/TranslationService.cs
++++ b/Utilities/TranslationService.cs
+@@ -7,6 +7,16 @@ namespace AutodeskLocalizationPilot.Utilities;
+ 
+ public sealed class TranslationService
+ {
++    private readonly string from;
++    private readonly string to;
++
++    /// <param name="to">Azure Translator language code of the target, e.g. "de" or "it".</param>
++    public TranslationService(string to = "de", string from = "en")
++    {
++        this.to = to;
++        this.from = from;
++    }
++
+     private static readonly HttpClient Client = new();
+ 
+     private readonly string? apiKey =
+@@ -51,7 +61,7 @@ public sealed class TranslationService
+             using var request = new HttpRequestMessage(
+                 HttpMethod.Post,
+                 "https://api.cognitive.microsofttranslator.com/" +
+-                "translate?api-version=3.0&from=en&to=de");
++                $"translate?api-version=3.0&from={Uri.EscapeDataString(from)}&to={Uri.EscapeDataString(to)}");
+ 
+             request.Headers.Add(
+                 "Ocp-Apim-Subscription-Key", apiKey);
+diff --git a/languages.json b/languages.json
+new file mode 100644
+index 0000000..6d35902
+--- /dev/null
++++ b/languages.json
+@@ -0,0 +1,11 @@
++{
++  "_comment": "Languages to validate. ApprovedTranslationsReviewed=false keeps approved-translation mismatches as review items until a linguist has signed off the TestData file. EnglishOnlyBooks (optional, per target) adds books that are English-only in that language on top of localization-scope.json. Add a target to support a new language; set Enabled=false to skip it by default. Override at run time with LANGUAGES=DEU,ITA (or LANGUAGES=all).",
++  "BaseUrl": "https://help.autodesk.com/",
++  "Product": "ACD",
++  "Year": "2027",
++  "Source": { "Code": "ENU", "Culture": "en", "Name": "English", "NativeName": "English (US)", "TranslatorCode": "en" },
++  "Targets": [
++    { "Code": "DEU", "Culture": "de", "Name": "German",  "NativeName": "Deutsch",  "TranslatorCode": "de", "ExpectedTranslations": "TestData/de-DE.json", "ApprovedTranslationsReviewed": true,  "Enabled": true },
++    { "Code": "ITA", "Culture": "it", "Name": "Italian", "NativeName": "Italiano", "TranslatorCode": "it", "ExpectedTranslations": "TestData/it-IT.json", "ApprovedTranslationsReviewed": false, "Enabled": true }
++  ]
++}

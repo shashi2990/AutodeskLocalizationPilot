@@ -1,0 +1,21 @@
+{
+  "AlignmentTolerancePx": 4,
+  "OverlapTolerancePx": 3,
+  "MinimumGapPx": 3.5,
+  "MinimumPaddingPx": 2,
+  "ClippingTolerancePx": 2,
+  "GridSizePx": 0,
+  "GridTolerancePx": 5,
+  "MaxElements": 800,
+  "MaxIssues": 150,
+  "CheckAlignment": true,
+  "CheckOverlap": true,
+  "CheckClipping": true,
+  "CheckSpacing": true,
+  "CheckGrid": false,
+  "HighlightScreenshot": true,
+  "Selector": "h1,h2,h3,h4,p,li,a,button,label,input,select,textarea,span,[role='button'],[role='dialog']",
+  "IgnoreSelector": "script,style,[aria-hidden='true'],[data-layout-ignore],.allure-layout-overlay",
+  "SpacingPrecisionPx": 0.15,
+  "AllowTouchingListItems": true
+}
