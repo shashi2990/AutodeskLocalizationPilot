@@ -1,0 +1,20 @@
+{
+  "_comment": "Approved English -> Simplified Chinese strings. A mismatch fails the Translation section once ApprovedTranslationsReviewed is true for CHS. Seeded on 2026-12-03 from the live Simplified Chinese AutoCAD 2027 help: have a Chinese linguist confirm these first. Comparison uses NFKC, ignores spaces around CJK characters and folds CJK/ASCII punctuation (see languages.json).",
+  "Getting Started": "快速入门",
+  "UI Overview": "用户界面概述",
+  "Learn": "了解",
+  "Connect": "连接",
+  "Installation": "安装",
+  "Resources": "资源",
+  "Downloads": "下载",
+  "Quick References": "快速参考",
+  "Commands": "命令",
+  "System Variables": "系统变量",
+  "What's New in AutoCAD": "AutoCAD 中的新增功能",
+  "AutoCAD User's Guide": "AutoCAD 用户手册",
+  "Customization and AutoLISP": "自定义和 AutoLISP",
+  "Release Notes": "发行说明",
+  "Privacy Statement": "隐私声明",
+  "Legal Notices & Trademarks": "法律声明和商标",
+  "Report Noncompliance": "报告不合规情况"
+}

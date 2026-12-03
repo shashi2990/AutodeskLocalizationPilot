@@ -89,6 +89,5 @@ public static class PageAudit
         return documentWidth > width + tolerancePx;
     }
 
-    public static void Save(JsonElement data, string path) =>
-        File.WriteAllText(path, JsonSerializer.Serialize(data, new JsonSerializerOptions { WriteIndented = true }));
+    public static void Save(JsonElement data, string path) => JsonOutput.Write(path, data);
 }

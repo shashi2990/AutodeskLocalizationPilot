@@ -44,12 +44,12 @@ public sealed class MultilingualUnitTests
     }
 
     [Test]
-    public void ShippedLanguagesFileHasGermanAndItalian()
+    public void ShippedLanguagesFileHasGermanItalianAndChinese()
     {
         var path = Path.Combine(AppContext.BaseDirectory, "languages.json");
         if (!File.Exists(path)) path = Path.Combine(TestContext.CurrentContext.TestDirectory, "..", "..", "..", "languages.json");
         var settings = LanguageSettings.Load(path);
-        Assert.That(settings.Targets.Select(t => t.Code), Is.EqualTo(new[] { "DEU", "ITA" }));
+        Assert.That(settings.Targets.Select(t => t.Code), Is.EqualTo(new[] { "DEU", "ITA", "CHS" }));
         Assert.That(settings.Targets[1].FilePrefix, Is.EqualTo("italian"));
     }
 

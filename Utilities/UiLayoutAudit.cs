@@ -28,6 +28,21 @@ public sealed class UiLayoutOptions
     public bool HighlightScreenshot { get; set; } = true;
     public string Selector { get; set; } = "h1,h2,h3,h4,p,li,a,button,label,input,select,textarea,span,[role='button'],[role='dialog']";
     public string IgnoreSelector { get; set; } = "script,style,[aria-hidden='true'],[data-layout-ignore],.allure-layout-overlay";
+
+    /// <summary>Reads ui-layout-config.json content, then applies per-language overrides (same property names).</summary>
+    public static UiLayoutOptions FromJson(string json, IReadOnlyDictionary<string, JsonElement>? overrides = null)
+    {
+        var node = System.Text.Json.Nodes.JsonNode.Parse(string.IsNullOrWhiteSpace(json) ? "{}" : json)!.AsObject();
+        foreach (var (key, value) in overrides ?? new Dictionary<string, JsonElement>())
+        {
+            if (typeof(UiLayoutOptions).GetProperty(key, System.Reflection.BindingFlags.IgnoreCase | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance) == null)
+                throw new InvalidOperationException($"Unknown UiLayout override '{key}' in languages.json");
+            var existing = node.Select(kv => kv.Key).FirstOrDefault(k => k.Equals(key, StringComparison.OrdinalIgnoreCase));
+            if (existing != null) node.Remove(existing);
+            node[key] = System.Text.Json.Nodes.JsonNode.Parse(value.GetRawText());
+        }
+        return node.Deserialize<UiLayoutOptions>(new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? new UiLayoutOptions();
+    }
 }
 
 public sealed record UiBox(double X, double Y, double Width, double Height);

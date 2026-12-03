@@ -8,7 +8,7 @@ Multilingual setup, commands and how to add a language: see `MULTILINGUAL.md`.
 - Optional Azure AI Translator subscription, key and region for full-page machine translation
 - Allure CLI for HTML report viewing
 
-## Coverage (both languages)
+## Coverage (every configured language: DEU, ITA, CHS)
 
 - Homepage: text, layout, UI layout, clipping, overflow, translation, footer, every visible link.
 - Header tabs/menus (Quick References / Schnellreferenzen): open/close, items, targets, and every menu page.

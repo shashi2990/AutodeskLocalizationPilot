@@ -249,8 +249,7 @@ public static class HyperlinkAudit
             !t.AbsolutePath.Contains("/" + locale + "/", StringComparison.OrdinalIgnoreCase);
     }
 
-    public static void SaveJson<T>(string path, T data) => File.WriteAllText(path,
-        JsonSerializer.Serialize(data, new JsonSerializerOptions { WriteIndented = true }));
+    public static void SaveJson<T>(string path, T data) => JsonOutput.Write(path, data);
     public static void WriteCsv(string path, IEnumerable<HyperlinkResult> rows)
     {
         static string Q(string? s) => "\"" + (s ?? "").Replace("\"", "\"\"") + "\"";

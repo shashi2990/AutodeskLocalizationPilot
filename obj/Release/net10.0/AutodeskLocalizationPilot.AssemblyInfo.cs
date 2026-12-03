@@ -14,7 +14,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("AutodeskLocalizationPilot")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Release")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+7102b58c1b09fe830de3ee53f7249455497af874")]
 [assembly: System.Reflection.AssemblyProductAttribute("AutodeskLocalizationPilot")]
 [assembly: System.Reflection.AssemblyTitleAttribute("AutodeskLocalizationPilot")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

@@ -21,9 +21,14 @@ public sealed class PageCapture
     public UiLayoutResult? Ui { get; set; }
     public List<HyperlinkItem> Links { get; set; } = new();
     public List<ImageItem> Images { get; set; } = new();
+    public GlyphCapture? Glyphs { get; set; }
     public List<string> Errors { get; } = new();
     public bool Loaded => Page != null;
 }
+
+/// <summary>Language-specific comparison settings for the page crawl (from languages.json).</summary>
+public sealed record PageCompareOptions(LayoutSettings? Layout = null, TextNormalizer? Normalizer = null,
+    string ExpectedScript = "", bool CheckGlyphs = false);
 
 /// <summary>Result of comparing one page across the source and target language. Large snapshots are not kept.</summary>
 public sealed record PagePairResult(
@@ -43,6 +48,12 @@ public sealed record PagePairResult(
     public List<UiLayoutIssue> Marks { get; init; } = new();
     /// <summary>Image checks for this page (PASS, REVIEW and FAIL rows).</summary>
     public List<ImageIssue> Images { get; init; } = new();
+    /// <summary>Missing glyphs, U+FFFD, mojibake and non-UTF-8 charset new on the target page (only when CheckGlyphs).</summary>
+    public List<GlyphIssue> GlyphIssues { get; init; } = new();
+    /// <summary>Distinct characters checked for glyphs on the target page; -1 when the check did not run.</summary>
+    public int GlyphCharactersChecked { get; init; } = -1;
+    /// <summary>Target strings without the expected script (e.g. no Chinese characters): probably left in English. Review only.</summary>
+    public List<string> WithoutTargetScript { get; init; } = new();
     public bool Compared => Availability == "PASS";
 }
 
@@ -116,7 +127,8 @@ public static class PagePairAudit
     // Capture
     // ------------------------------------------------------------------
 
-    public static PageCapture Capture(IWebDriver driver, string url, string language, UiLayoutOptions uiOptions, string outputDirectory)
+    public static PageCapture Capture(IWebDriver driver, string url, string language, UiLayoutOptions uiOptions, string outputDirectory,
+        bool checkGlyphs = false)
     {
         var capture = new PageCapture { Url = url };
         var js = (IJavaScriptExecutor)driver;
@@ -151,6 +163,7 @@ public static class PagePairAudit
             CopyWithoutScreenshot(uiOptions)));
         Try(capture, "Link capture", () => capture.Links = HyperlinkAudit.Capture(driver, language));
         Try(capture, "Image capture", () => capture.Images = ImageAudit.Capture(driver));
+        if (checkGlyphs) Try(capture, "Glyph check", () => capture.Glyphs = GlyphAudit.Capture(driver));
         return capture;
     }
 
@@ -202,8 +215,11 @@ public static class PagePairAudit
     // Compare (pure: unit-testable)
     // ------------------------------------------------------------------
 
-    public static PagePairResult Compare(PageTarget target, PageCapture en, PageCapture de, LayoutSettings? layoutSettings = null)
+    public static PagePairResult Compare(PageTarget target, PageCapture en, PageCapture de, LayoutSettings? layoutSettings = null,
+        PageCompareOptions? options = null)
     {
+        options ??= new PageCompareOptions();
+        layoutSettings ??= options.Layout;
         if (target.EnglishOnly)
             return EnglishOnly(target, en);
         bool enBroken = en.HttpStatus >= 400 || LooksLikeErrorPage(en.Title) || (!en.Loaded && en.Errors.Any(e => e.StartsWith("Navigation failed")));
@@ -228,6 +244,9 @@ public static class PagePairAudit
         var marks = new List<UiLayoutIssue>();
         var truncated = new List<string>();
         var images = new List<ImageIssue>();
+        var glyphs = new List<GlyphIssue>();
+        var withoutScript = new List<string>();
+        int glyphChars = -1;
         var clipped = new List<string>();
         var sameText = new List<string>();
         bool overflow = false, uiComplete = true;
@@ -270,11 +289,22 @@ public static class PagePairAudit
             clipped = clippedByPath.Select(Show).ToList();
             truncated = truncatedByPath.Select(Show).ToList();
             images = ImageAudit.Compare(en.Images, de.Images, src, tgt);
+            if (de.Glyphs != null)
+            {
+                glyphs = GlyphAudit.NewInTarget(en.Glyphs, de.Glyphs);
+                if (!GlyphAudit.IsUtf8(de.Glyphs))
+                    glyphs.Insert(0, new GlyphIssue("NOT_UTF8", "", "", "", "", $"Page declares charset {de.Glyphs.Charset}", new UiBox(0, 0, 0, 0)));
+                glyphChars = de.Glyphs.CheckedCharacters;
+                marks = marks.Concat(GlyphAudit.AsMarks(glyphs, tgt)).ToList();
+            }
             germanStrings = dePage.TryGetProperty("strings", out var s) && s.ValueKind == JsonValueKind.Array ? s.GetArrayLength() : 0;
             try
             {
-                sameText = TranslationAudit.Compare(enPage, dePage, new Dictionary<string, string>())
-                    .Where(x => x.Status == "SAME_TEXT_REVIEW").Select(x => x.English).ToList();
+                var translations = TranslationAudit.Compare(enPage, dePage, new Dictionary<string, string>(), null,
+                    options.Normalizer, options.ExpectedScript);
+                sameText = translations.Where(x => x.Status == "SAME_TEXT_REVIEW").Select(x => x.English).ToList();
+                withoutScript = translations.Where(x => x.English.Length > 0 && TextNormalizer.LooksUntranslated(x.ActualTranslation, options.ExpectedScript))
+                    .Select(x => x.ActualTranslation).Distinct().ToList();
             }
             catch (InvalidOperationException) { }
         }
@@ -283,7 +313,8 @@ public static class PagePairAudit
             overflow, clipped, layoutFailures, newUi, uiComplete, uiReason,
             germanStrings, sameText, en.Links, de.Links,
             string.Join("; ", en.Errors.Select(e => src + " " + e).Concat(de.Errors.Select(e => tgt + " " + e))))
-        { Marks = marks, TruncatedByDesign = truncated, Images = images };
+        { Marks = marks, TruncatedByDesign = truncated, Images = images, GlyphIssues = glyphs,
+          GlyphCharactersChecked = glyphChars, WithoutTargetScript = withoutScript };
     }
 
     /// <summary>English-only page: only checked for loading; nothing to compare across languages.</summary>
@@ -335,7 +366,7 @@ public static class PagePairAudit
     /// </summary>
     public static List<PagePairResult> Crawl(IReadOnlyList<PageTarget> targets, int workers,
         Func<IWebDriver> createDriver, UiLayoutOptions uiOptions, string outputDirectory,
-        Action<string> progress, int maxScreenshots = 50)
+        Action<string> progress, int maxScreenshots = 50, PageCompareOptions? options = null)
     {
         var queue = new ConcurrentQueue<(int Index, PageTarget Target)>(targets.Select((t, i) => (i, t)));
         var results = new ConcurrentDictionary<int, PagePairResult>();
@@ -358,11 +389,12 @@ public static class PagePairAudit
                     PagePairResult result;
                     try
                     {
-                        var en = Capture(driver, item.Target.EnglishUrl, item.Target.SourceCode, uiOptions, outputDirectory);
+                        bool glyphCheck = options?.CheckGlyphs == true;
+                        var en = Capture(driver, item.Target.EnglishUrl, item.Target.SourceCode, uiOptions, outputDirectory, glyphCheck);
                         // English-only pages are opened once.
-                        var de = item.Target.EnglishOnly ? en : Capture(driver, item.Target.TargetUrl, item.Target.TargetCode, uiOptions, outputDirectory);
-                        result = Compare(item.Target, en, de);
-                        if (HasLayoutProblem(result) && Interlocked.Increment(ref screenshots) <= maxScreenshots)
+                        var de = item.Target.EnglishOnly ? en : Capture(driver, item.Target.TargetUrl, item.Target.TargetCode, uiOptions, outputDirectory, glyphCheck);
+                        result = Compare(item.Target, en, de, null, options);
+                        if ((HasLayoutProblem(result) || result.GlyphIssues.Count > 0) && Interlocked.Increment(ref screenshots) <= maxScreenshots)
                         {
                             // Still on the target page: mark the new findings and take a screenshot.
                             var path = Path.Combine(screenshotDir, $"{screenshots:000}-{Safe(item.Target.Id)}-{item.Target.TargetCode}.png");

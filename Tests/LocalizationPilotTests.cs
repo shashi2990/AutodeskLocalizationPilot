@@ -51,6 +51,8 @@ public sealed class LocalizationPilotTests
     private const string PageTranslationSection = "Pages: translation review";
     private const string ImageSection = "Images";
     private const string PageImageSection = "Pages: images";
+    private const string GlyphSection = "Fonts and encoding";
+    private const string PageGlyphSection = "Pages: fonts and encoding";
     private string HelpOrigin => settings.BaseUrl;
     private const string SetupSection = "Setup";
 
@@ -124,6 +126,12 @@ public sealed class LocalizationPilotTests
     [Test, Order(17), Description("Images on every page load in the target language and have localized alt text")]
     public void Pages_Images() => AssertSection(PageImageSection);
 
+    [Test, Order(18), Description("UTF-8, html lang, no missing glyphs (tofu), no U+FFFD or mojibake on the homepage")]
+    public void Fonts_And_Encoding() => AssertSection(GlyphSection);
+
+    [Test, Order(19), Description("No missing glyphs, U+FFFD or mojibake on any page (languages with CheckGlyphs)")]
+    public void Pages_Fonts_And_Encoding() => AssertSection(PageGlyphSection);
+
     private void AssertSection(string section)
     {
         // Tag the Allure result with the language being tested.
@@ -132,6 +140,9 @@ public sealed class LocalizationPilotTests
             // "locale", not "language": Allure already uses "language" for the programming language (C#).
             // Grouping by language comes from the fixture name, e.g. LocalizationPilotTests(ITA).
             AllureApi.AddLabel("locale", $"{target.Code} ({target.Name})");
+            // Filterable in the report: tag "CHS" (search box / Suites filter) and feature "Chinese (Simplified) (CHS)" (Behaviors tab).
+            AllureApi.AddLabel("tag", target.Code);
+            AllureApi.AddLabel("feature", $"{target.Name} ({target.Code})");
         }
         catch (Exception ex) { TestContext.Out.WriteLine("Allure label skipped: " + ex.Message); }
         AttachSection(section);
@@ -158,8 +169,15 @@ public sealed class LocalizationPilotTests
     [OneTimeSetUp]
     public async Task CaptureBothLanguages()
     {
-        output = Path.Combine(TestContext.CurrentContext.WorkDirectory, "LocalizationArtifacts", LanguageMatrix.RunStamp, target.Code);
+        // LOCALIZATION_ARTIFACTS_DIR (optional) moves the root, e.g. "results" → results/<run>/CHS/. Default as before.
+        var root = Environment.GetEnvironmentVariable("LOCALIZATION_ARTIFACTS_DIR");
+        root = string.IsNullOrWhiteSpace(root)
+            ? Path.Combine(TestContext.CurrentContext.WorkDirectory, "LocalizationArtifacts")
+            : Path.GetFullPath(root, TestContext.CurrentContext.WorkDirectory);
+        output = Path.Combine(root, LanguageMatrix.RunStamp, target.Code);
         Directory.CreateDirectory(output);
+        // Chinese progress messages must not turn into "???" in the Windows console.
+        try { Console.OutputEncoding = Encoding.UTF8; } catch (Exception) { }
         try
         {
             StartBrowser();
@@ -220,6 +238,7 @@ public sealed class LocalizationPilotTests
         var enFooter = FooterAudit.Capture(driver, source.Code);
         var enLinks = HyperlinkAudit.Capture(driver, source.Code);
         var enImages = CaptureImages(source);
+        var enGlyphs = CaptureGlyphs(source);
         var enMenus = HomepageMenuAudit.Capture(driver);
         SaveJson(MenuSection, $"{source.Name} header menus", $"{source.FilePrefix}-menus.json", enMenus);
         SaveJson(ImageSection, $"{source.Name} images", $"{source.FilePrefix}-images.json", enImages);
@@ -262,6 +281,15 @@ public sealed class LocalizationPilotTests
         var deFooter = FooterAudit.Capture(driver, target.Code);
         var deLinks = HyperlinkAudit.Capture(driver, target.Code);
         var deImages = CaptureImages(target);
+        var deGlyphs = CaptureGlyphs(target);
+        if (deGlyphs != null) SaveJson(GlyphSection, $"{target.Name} glyph and encoding check", $"{target.FilePrefix}-glyphs.json", deGlyphs);
+        var newGlyphIssues = deGlyphs == null ? new List<GlyphIssue>() : GlyphAudit.NewInTarget(enGlyphs, deGlyphs);
+        if (newGlyphIssues.Count > 0)
+        {
+            var glyphShot = Path.Combine(output, $"{target.FilePrefix}-glyph-issues.png");
+            if (UiLayoutAudit.HighlightAndScreenshot(driver, GlyphAudit.AsMarks(newGlyphIssues, target.Code), glyphShot))
+                AttachFile(GlyphSection, $"{target.Code} missing glyphs / encoding problems highlighted", "image/png", glyphShot);
+        }
         var deMenus = HomepageMenuAudit.Capture(driver);
         SaveJson(MenuSection, $"{target.Name} header menus", $"{target.FilePrefix}-menus.json", deMenus);
         SaveJson(ImageSection, $"{target.Name} images", $"{target.FilePrefix}-images.json", deImages);
@@ -284,7 +312,8 @@ public sealed class LocalizationPilotTests
 
         // ---------------- Translation ----------------
         var (approved, approvedProblem) = LoadApprovedTranslations();
-        var translations = TranslationAudit.Compare(en, de, translated, approved);
+        var normalizer = target.Normalizer;
+        var translations = TranslationAudit.Compare(en, de, translated, approved, normalizer, target.ExpectedScript);
         var translationsCsv = Path.Combine(output, "translation-results.csv");
         TranslationAudit.WriteCsv(translationsCsv, translations);
         AttachFile(TranslationSection, $"Every {source.Name} string validation", "text/csv", translationsCsv);
@@ -301,11 +330,31 @@ public sealed class LocalizationPilotTests
             $"missing {translations.Count(x => x.Status == "MISSING_TRANSLATION")}, incorrect {translations.Count(x => x.Status == "INCORRECT_TRANSLATION")}, " +
             $"not found on page {translations.Count(x => x.Status == "APPROVED_NOT_FOUND_REVIEW")}" +
             Examples(wrongTranslations.Select(x => $"{x.Status} '{x.English}': actual '{x.ActualTranslation}', expected '{x.ExpectedTranslation}'"), 10));
+        // Requirement view of the approved strings: Matched / Incorrect / Missing (still in English, empty or absent).
+        var approvedRows = translations.Where(x => x.Status is "APPROVED_MATCH" or "INCORRECT_TRANSLATION" or "MISSING_TRANSLATION" or "APPROVED_NOT_FOUND_REVIEW").ToList();
+        object Row(TranslationResult x) => new { Source = x.English, Expected = x.ExpectedTranslation, Actual = x.ActualTranslation, x.Status, x.Diagnostic };
+        SaveJson(TranslationSection, $"{target.Name} translation summary (matched / incorrect / missing)", "translation-summary.json", new
+        {
+            Language = target.Code,
+            ExpectedFile = target.ExpectedTranslations,
+            Enforced = target.ApprovedTranslationsReviewed,
+            Matched = approvedRows.Where(x => x.Status == "APPROVED_MATCH").Select(Row).ToList(),
+            Incorrect = approvedRows.Where(x => x.Status == "INCORRECT_TRANSLATION").Select(Row).ToList(),
+            Missing = approvedRows.Where(x => x.Status is "MISSING_TRANSLATION" or "APPROVED_NOT_FOUND_REVIEW").Select(Row).ToList(),
+        });
+        if (!string.IsNullOrWhiteSpace(target.ExpectedScript))
+        {
+            var noScript = translations.Where(x => x.English.Length > 0 && TextNormalizer.LooksUntranslated(x.ActualTranslation, target.ExpectedScript))
+                .Select(x => x.ActualTranslation).Distinct().ToList();
+            AddCheck(TranslationSection, $"Homepage strings without {target.ExpectedScript} characters (review)", false,
+                $"{noScript.Count} strings (brand, product and command names are expected here)" + Examples(noScript, 10));
+        }
         AddCheck(TranslationSection, "Translation statuses (machine-translation comparison is review only)", false,
             string.Join(", ", translations.GroupBy(x => x.Status).Select(g => $"{g.Key}={g.Count()}")));
 
         // ---------------- Cross-language layout ----------------
-        var layouts = LayoutAudit.Compare(enLayout, deLayout, null, source.Code, target.Code);
+        var layoutSettings = target.Layout?.Apply() ?? new LayoutSettings();
+        var layouts = LayoutAudit.Compare(enLayout, deLayout, layoutSettings, source.Code, target.Code);
         var layoutsCsv = Path.Combine(output, "layout-results.csv");
         LayoutAudit.WriteCsv(layoutsCsv, layouts);
         AttachFile(LayoutSection, "Layout Validation CSV", "text/csv", layoutsCsv);
@@ -379,6 +428,21 @@ public sealed class LocalizationPilotTests
         AddCheck(ImageSection, "Images to review (alt text identical to source, source-language image)", false,
             $"{imageReviews.Count} images" + Examples(imageReviews.Select(x => $"{x.Category}: {x.Reason}")));
 
+        // ---------------- Fonts and encoding ----------------
+        if (deGlyphs != null)
+        {
+            // For languages without CheckGlyphs (DEU, ITA) these are informational, so their results stay as before.
+            bool enforce = target.CheckGlyphs;
+            AddCheck(GlyphSection, "Page encoding is UTF-8", enforce && !GlyphAudit.IsUtf8(deGlyphs), $"Declared charset: {deGlyphs.Charset}");
+            AddCheck(GlyphSection, $"html lang is '{target.Culture}…'", enforce && !deGlyphs.Lang.StartsWith(target.Culture, StringComparison.OrdinalIgnoreCase),
+                $"html lang=\"{deGlyphs.Lang}\"");
+            AddCheck(GlyphSection, enforce ? "No missing glyphs, U+FFFD or mojibake" : "Encoding problems (informational for this language)",
+                enforce && newGlyphIssues.Count > 0,
+                (target.CheckGlyphs ? $"{deGlyphs.CheckedCharacters} distinct characters rendered and checked" + (deGlyphs.Complete ? "" : " (cap reached)") +
+                    $"; fonts used: {string.Join(" | ", deGlyphs.FontsForNonLatin.Take(3))}; " : "Glyph rendering not checked (CheckGlyphs=false); ") +
+                $"{newGlyphIssues.Count} problems" + Examples(newGlyphIssues.Select(i => $"{i.Type} {i.Character} {i.CodePoint} in '{i.Text}' (font {i.Font})"), 10));
+        }
+
         // ---------------- Header tabs/menus ----------------
         var menuIssues = HomepageMenuAudit.Compare(enMenus, deMenus, source.Code, target.Code);
         SaveCsv(MenuSection, "Header menu validation CSV", "menu-results.csv", menuIssues);
@@ -419,6 +483,12 @@ public sealed class LocalizationPilotTests
     {
         var httpChecks = await HyperlinkAudit.CheckUrlsAsync(enLinks.Concat(deLinks));
         var hyperlinks = HyperlinkAudit.Compare(enLinks, deLinks, httpChecks, target.Code, source.Code, target.Code);
+        var untranslatedLinkText = hyperlinks.Where(x => x.TargetText.Length > 0 && x.EnglishText.Length > 0 &&
+            (TextNormalizer.LooksUntranslated(x.TargetText, target.ExpectedScript) ||
+             (System.Text.RegularExpressions.Regex.IsMatch(x.EnglishText, @"\p{L}{3,}") && target.Normalizer.ExactEqual(x.EnglishText, x.TargetText))))
+            .Select(x => $"'{x.TargetText}' -> {x.TargetUrl}").Distinct().ToList();
+        AddCheck(HyperlinkSection, "Link text identical to English or without the target script (review)", false,
+            $"{untranslatedLinkText.Count} links (brand and product names are expected here)" + Examples(untranslatedLinkText, 10));
         var hyperlinkCsv = Path.Combine(output, "hyperlink-results.csv");
         HyperlinkAudit.WriteCsv(hyperlinkCsv, hyperlinks);
         AttachFile(HyperlinkSection, "Hyperlink HTTP Validation CSV", "text/csv", hyperlinkCsv);
@@ -523,8 +593,9 @@ public sealed class LocalizationPilotTests
 
         bool workerHeadless = !string.Equals(Environment.GetEnvironmentVariable("PAGE_WORKERS_HEADLESS"), "false",
             StringComparison.OrdinalIgnoreCase);
+        var compareOptions = new PageCompareOptions(target.Layout?.Apply(), target.Normalizer, target.ExpectedScript, target.CheckGlyphs);
         var pages = PagePairAudit.Crawl(targets, workers, () => CreateDriver(workerHeadless), uiOptions, output,
-            message => TestContext.Progress.WriteLine($"[{target.Code}] {message}"));
+            message => TestContext.Progress.WriteLine($"[{target.Code}] {message}"), 50, compareOptions);
 
         // Page summary (one row per page) and details for pages with problems.
         var rows = pages.Select(p => new
@@ -534,9 +605,10 @@ public sealed class LocalizationPilotTests
             p.EnglishHttpStatus, p.TargetHttpStatus, p.Overflow,
             NewClipping = p.NewlyClipped.Count, TruncatedByDesign = p.TruncatedByDesign.Count, LayoutFailures = p.LayoutFailures.Count,
             NewUiIssues = p.NewUiIssues.Count, p.UiComplete, SameAsEnglish = p.SameAsEnglish.Count,
+            WithoutTargetScript = p.WithoutTargetScript.Count, GlyphIssues = p.GlyphIssues.Count,
             Screenshot = p.Screenshot ?? "", p.Errors
         }).ToList();
-        var allSections = new[] { PageAvailabilitySection, PageLayoutSection, PageUiSection, PageClippingSection, PageLinkSection, PageTranslationSection, PageImageSection };
+        var allSections = new[] { PageAvailabilitySection, PageLayoutSection, PageUiSection, PageClippingSection, PageLinkSection, PageTranslationSection, PageImageSection, PageGlyphSection };
         var csvPath = Path.Combine(output, "page-results.csv");
         WriteCsv(csvPath, rows);
         foreach (var section in allSections) AttachFile(section, "Every page: summary CSV", "text/csv", csvPath);
@@ -625,6 +697,28 @@ public sealed class LocalizationPilotTests
             $"{sameTextPages.Count} of {compared.Count} pages contain {sameTextPages.Sum(p => p.SameAsEnglish.Count)} strings identical to English " +
             "(often command names, product names or code)" +
             Examples(sameTextPages.Select(p => $"{Label(p)}: {string.Join(" | ", p.SameAsEnglish.Take(3))}"), 10));
+
+        if (!string.IsNullOrWhiteSpace(target.ExpectedScript))
+        {
+            var noScriptPages = compared.Where(p => p.WithoutTargetScript.Count > 0).OrderByDescending(p => p.WithoutTargetScript.Count).ToList();
+            AddCheck(PageTranslationSection, $"Strings without {target.ExpectedScript} characters (review only)", false,
+                $"{noScriptPages.Count} of {compared.Count} pages contain {noScriptPages.Sum(p => p.WithoutTargetScript.Count)} such strings " +
+                "(left in English, or command/product names)" +
+                Examples(noScriptPages.Select(p => $"{Label(p)}: {string.Join(" | ", p.WithoutTargetScript.Take(3))}"), 10));
+        }
+
+        // Fonts and encoding on every page
+        if (target.CheckGlyphs)
+        {
+            var checkedPages = compared.Where(p => p.GlyphCharactersChecked >= 0).ToList();
+            var glyphPages = compared.Where(p => p.GlyphIssues.Count > 0).ToList();
+            AddCheck(PageGlyphSection, "No missing glyphs, U+FFFD, mojibake or non-UTF-8 pages", glyphPages.Count > 0,
+                $"{checkedPages.Count} pages checked, {checkedPages.Sum(p => p.GlyphCharactersChecked)} characters; {glyphPages.Count} pages with problems" +
+                Examples(glyphPages.Select(p => $"{Label(p)}: {string.Join(", ", p.GlyphIssues.Take(3).Select(i => $"{i.Type} {i.Character} {i.CodePoint}"))}"), 10));
+            AttachShots(PageGlyphSection, p => p.GlyphIssues.Count > 0);
+        }
+        else
+            AddCheck(PageGlyphSection, "Glyph check", false, "Not enabled for this language (CheckGlyphs=false in languages.json)");
 
         await ValidatePageLinks(pages);
     }
@@ -783,12 +877,23 @@ public sealed class LocalizationPilotTests
         catch (Exception inner) { TestContext.Out.WriteLine("Failure state unavailable: " + inner.Message); }
     }
 
+    /// <summary>ui-layout-config.json, then this language's "UiLayout" overrides from languages.json.</summary>
     private UiLayoutOptions LoadUiLayoutOptions()
     {
         var configPath = Path.Combine(TestContext.CurrentContext.TestDirectory, "ui-layout-config.json");
-        if (!File.Exists(configPath)) return new UiLayoutOptions();
-        return JsonSerializer.Deserialize<UiLayoutOptions>(File.ReadAllText(configPath),
-            new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? new UiLayoutOptions();
+        var json = File.Exists(configPath) ? File.ReadAllText(configPath) : "{}";
+        return UiLayoutOptions.FromJson(json, target.UiLayout);
+    }
+
+    /// <summary>Glyph/encoding capture; never aborts the run. Languages without CheckGlyphs only get the encoding checks.</summary>
+    private GlyphCapture? CaptureGlyphs(LocaleInfo locale)
+    {
+        try { return GlyphAudit.Capture(driver, target.CheckGlyphs ? 4000 : 0); }
+        catch (Exception ex) when (ex is WebDriverException or JsonException or InvalidOperationException)
+        {
+            AddCheck(GlyphSection, $"{locale.Code} glyph check captured", target.CheckGlyphs, $"{ex.GetType().Name}: {ex.Message}");
+            return null;
+        }
     }
 
     private void CaptureMenuFailure(string language, string id)
@@ -841,7 +946,7 @@ public sealed class LocalizationPilotTests
     private void SaveJson<T>(string section, string title, string filename, T data)
     {
         var path = Path.Combine(output, filename);
-        File.WriteAllText(path, JsonSerializer.Serialize(data, new JsonSerializerOptions { WriteIndented = true }));
+        JsonOutput.Write(path, data);
         AttachFile(section, title, "application/json", path);
     }
 

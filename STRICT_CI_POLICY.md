@@ -21,6 +21,8 @@
 | 15 | `Pages_Translation_Review` | Strings identical to English on target pages; report only, never fails |
 | 16 | `Images` | Homepage image loads in English but not in the target language; English alt text with no target alt text |
 | 17 | `Pages_Images` | The same for every crawled page (each broken image URL reported once, with its pages) |
+| 18 | `Fonts_And_Encoding` | Homepage: missing glyphs (tofu), U+FFFD, mojibake or `???` new in the target, charset not UTF-8, `html lang` not matching the culture. **Fails only for languages with `CheckGlyphs: true` (CHS)**; report only for DEU/ITA |
+| 19 | `Pages_Fonts_And_Encoding` | The same for every crawled page (CHS fails, DEU/ITA report only) |
 
 In the rows below, "German"/"DEU" stands for whichever target language is being tested.
 
@@ -92,3 +94,9 @@ Baseline matching uses positional DOM paths. If the German page inserts an eleme
 
 - Translation statuses. `TranslationAudit` produces review statuses only, because a machine-translation reference cannot prove a translation is wrong. They are summarised in `summary.txt`.
 - Layout `REVIEW` items (vertical shift, extra wrapping, element mapping), UI findings already on the English page (unless strict), `TARGET_ONLY_LINK` and footer `TARGET_ONLY_LINK`, and the pixel diff.
+
+## Translation buckets and CJK review items
+
+- `translation-summary.json` groups approved strings into **Matched** (`APPROVED_MATCH`), **Incorrect** (`INCORRECT_TRANSLATION`) and **Missing** (`MISSING_TRANSLATION`, plus `APPROVED_NOT_FOUND_REVIEW`). Missing/Incorrect fail `Translation_Review` only when `ApprovedTranslationsReviewed` is `true`.
+- With `ExpectedScript` set, a string with no character in that script counts as untranslated (review for non-approved strings and link texts; `Pages_Translation_Review` lists pages without it).
+- `TEXT_MUCH_SHORTER` (only when `Layout.ShrinkRatioForReview` is set): inline text far narrower than English. Review only, never fails.

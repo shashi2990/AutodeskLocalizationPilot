@@ -192,3 +192,5 @@ C:\Users\Shashikant More\Documents\AutodeskLocalizationPilot\obj\Debug\net10.0\r
 C:\Users\Shashikant More\Documents\AutodeskLocalizationPilot\obj\Debug\net10.0\AutodeskLocalizationPilot.pdb
 C:\Users\Shashikant More\Documents\AutodeskLocalizationPilot\obj\Debug\net10.0\AutodeskLocalizationPilot.genruntimeconfig.cache
 C:\Users\Shashikant More\Documents\AutodeskLocalizationPilot\obj\Debug\net10.0\ref\AutodeskLocalizationPilot.dll
+C:\Users\Shashikant More\Documents\AutodeskLocalizationPilot\obj\Debug\net10.0\AutodeskLocalizationPilot.sourcelink.json
+C:\Users\Shashikant More\Documents\AutodeskLocalizationPilot\bin\Debug\net10.0\TestData\zh-CN.json

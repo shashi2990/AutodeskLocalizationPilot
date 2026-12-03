@@ -101,7 +101,8 @@ public static class FooterAudit
     public static void AddLocaleSegments(LocaleInfo locale)
     {
         lock (LocaleSegments)
-            foreach (var s in new[] { locale.Code, locale.Culture, $"{locale.Culture}-{locale.Culture}", $"{locale.Culture}_{locale.Culture}" })
+            foreach (var s in new[] { locale.Code, locale.Culture, $"{locale.Culture}-{locale.Culture}", $"{locale.Culture}_{locale.Culture}" }
+                         .Concat(locale.UrlLocaleSegments ?? Array.Empty<string>()))
                 LocaleSegments.Add(s.ToLowerInvariant());
     }
 

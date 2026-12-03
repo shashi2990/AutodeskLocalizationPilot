@@ -30,6 +30,11 @@ public sealed class LayoutSettings
     public bool RequireSameVerticalAlignment { get; init; } = false;
     public bool FlagAdditionalWrappingForReview { get; init; } = true;
     public int ScrollbarTolerancePx { get; init; } = 20;
+    /// <summary>
+    /// Inline text (links, buttons, labels) narrower than this fraction of the source width is flagged for review:
+    /// much shorter translations (e.g. Chinese) can leave buttons, tabs and centred labels misaligned. 0 = off.
+    /// </summary>
+    public double ShrinkRatioForReview { get; init; }
 }
 
 public static class LayoutAudit
@@ -101,7 +106,8 @@ public static class LayoutAudit
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNameCaseInsensitive = true,
-        WriteIndented = true
+        WriteIndented = true,
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
     public static LayoutSnapshot Capture(IWebDriver driver)
@@ -195,6 +201,13 @@ public static class LayoutAudit
             Check("TEXT_CLIPPING", !(de.IsClipped && !en.IsClipped),
                 $"{sourceCode} clipped={en.IsClipped}; {targetCode} clipped={de.IsClipped}; scroll={de.ScrollWidth}x{de.ScrollHeight}; " +
                 $"client={de.ClientWidth}x{de.ClientHeight}");
+            if (settings.ShrinkRatioForReview > 0 && inlineFlow && en.Width >= 40 && de.Width > 0)
+            {
+                var ratio = de.Width / en.Width;
+                Check("TEXT_MUCH_SHORTER", ratio >= settings.ShrinkRatioForReview,
+                    $"{sourceCode} width={en.Width:F0}px; {targetCode} width={de.Width:F0}px; ratio={ratio:P0} " +
+                    $"(review below {settings.ShrinkRatioForReview:P0}: check alignment of the surrounding layout)", "REVIEW");
+            }
             if (settings.FlagAdditionalWrappingForReview)
                 Check("TEXT_WRAPPING", de.EstimatedLines <= en.EstimatedLines,
                     $"{sourceCode} estimated lines={en.EstimatedLines}; {targetCode}={de.EstimatedLines}", "REVIEW");

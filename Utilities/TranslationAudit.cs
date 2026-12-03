@@ -24,9 +24,15 @@ public static class TranslationAudit
     /// <paramref name="approved"/> holds approved translations (TestData/&lt;culture&gt;.json): for those strings the
     /// target text must match exactly, otherwise the result is <c>INCORRECT_TRANSLATION</c> or <c>MISSING_TRANSLATION</c>.
     /// </summary>
+    /// <param name="normalizer">Language-specific text normalization (full-width, CJK spacing); default as for DEU/ITA.</param>
+    /// <param name="expectedScript">Script translated text must contain (e.g. "Han"); text without it counts as untranslated.</param>
     public static List<TranslationResult> Compare(JsonElement english, JsonElement german,
-        Dictionary<string, string> translations, IReadOnlyDictionary<string, string>? approved = null)
+        Dictionary<string, string> translations, IReadOnlyDictionary<string, string>? approved = null,
+        TextNormalizer? normalizer = null, string expectedScript = "")
     {
+        var norm = normalizer ?? TextNormalizer.Default;
+        bool Equal(string x, string y) => norm.LooseEqual(x, y);
+        bool ExactEqual(string x, string y) => norm.ExactEqual(x, y);
         var en = Extract(english);
         var de = Extract(german);
         if (de.Count == 0)
@@ -93,7 +99,8 @@ public static class TranslationAudit
             {
                 // Approved translations are an oracle: a mismatch is a defect, not a review item.
                 if (ExactEqual(match!.Text, approvedText!)) status = "APPROVED_MATCH";
-                else if (ExactEqual(match.Text, source.Text) && !ExactEqual(approvedText!, source.Text))
+                else if ((ExactEqual(match.Text, source.Text) && !ExactEqual(approvedText!, source.Text)) ||
+                         (TextNormalizer.LooksUntranslated(match.Text, expectedScript) && TextNormalizer.ContainsScript(approvedText, expectedScript)))
                 { status = "MISSING_TRANSLATION"; diagnostic = $"Still in the source language; approved translation is '{approvedText}'"; }
                 else
                 { status = "INCORRECT_TRANSLATION"; diagnostic = $"Expected approved translation '{approvedText}'"; }
@@ -152,14 +159,7 @@ public static class TranslationAudit
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString() ?? "" : "";
 
-    private static bool Equal(string a, string b) => Normalize(a) == Normalize(b);
-    // Approved translations: whitespace is normalized, letter case and spelling must match.
-    private static bool ExactEqual(string a, string b) =>
-        string.Join(" ", a.Normalize(NormalizationForm.FormC).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)) ==
-        string.Join(" ", b.Normalize(NormalizationForm.FormC).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-    private static string Normalize(string text) => string.Join(" ",
-        text.Normalize(NormalizationForm.FormC).Trim()
-            .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
+
 
     /// <summary>Locale codes used by the Autodesk help site (its language menu). Only these are treated as locales in URLs.</summary>
     internal const string HelpLocaleCodes = "ENU|CHS|CHT|CSY|DEU|ESP|FRA|HUN|ITA|JPN|KOR|PLK|PTB|RUS";

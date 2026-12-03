@@ -8,12 +8,54 @@ public sealed record LocaleInfo(string Code, string Culture, string Name, string
     string ExpectedTranslations = "", bool Enabled = true, bool ApprovedTranslationsReviewed = false,
     string[]? EnglishOnlyBooks = null)
 {
+    /// <summary>How text is normalized before comparing (full-width, CJK spacing/punctuation). Default: as for DEU/ITA.</summary>
+    public TextComparison? TextComparison { get; init; }
+    /// <summary>Script translated text must contain, e.g. "Han" for Chinese. Text without it counts as left in English.</summary>
+    public string ExpectedScript { get; init; } = "";
+    /// <summary>Check rendered characters for missing glyphs ("tofu"), U+FFFD and mojibake.</summary>
+    public bool CheckGlyphs { get; init; }
+    /// <summary>Cross-language layout tolerances for this language (unset values keep the defaults).</summary>
+    public LayoutTolerances? Layout { get; init; }
+    /// <summary>Overrides for ui-layout-config.json values for this language, e.g. { "AlignmentTolerancePx": 6 }.</summary>
+    public Dictionary<string, System.Text.Json.JsonElement>? UiLayout { get; init; }
+    /// <summary>Locale path segments this language uses in non-help URLs (footer), e.g. "zh-cn", "zh-hans".</summary>
+    public string[]? UrlLocaleSegments { get; init; }
+
+    public TextNormalizer Normalizer => new(TextComparison);
+
     /// <summary>
     /// Prefix for output files, e.g. "german" → german.json, german-navigation.json (unchanged from the German-only version).
     /// Characters that are awkward in file names are replaced: "Chinese (Simplified)" → "chinese-simplified".
     /// </summary>
     public string FilePrefix => Regex.Replace(Name.ToLowerInvariant(), @"[^\p{L}\p{N}]+", "-").Trim('-');
     public override string ToString() => Code;
+}
+
+/// <summary>Per-language layout tolerances (languages.json "Layout"); null keeps the framework default.</summary>
+public sealed record LayoutTolerances
+{
+    public double? PositionTolerancePx { get; init; }
+    public double? FontSizeTolerancePx { get; init; }
+    public int? ScrollbarTolerancePx { get; init; }
+    /// <summary>Flag inline text whose width falls below this fraction of English (0 = off). Review only.</summary>
+    public double? ShrinkRatioForReview { get; init; }
+
+    public LayoutSettings Apply(LayoutSettings? baseline = null)
+    {
+        var b = baseline ?? new LayoutSettings();
+        return new LayoutSettings
+        {
+            PositionTolerancePx = PositionTolerancePx ?? b.PositionTolerancePx,
+            FontSizeTolerancePx = FontSizeTolerancePx ?? b.FontSizeTolerancePx,
+            OverflowTolerancePx = b.OverflowTolerancePx,
+            RequireSameFontWeight = b.RequireSameFontWeight,
+            RequireSameTextAlignment = b.RequireSameTextAlignment,
+            RequireSameVerticalAlignment = b.RequireSameVerticalAlignment,
+            FlagAdditionalWrappingForReview = b.FlagAdditionalWrappingForReview,
+            ScrollbarTolerancePx = ScrollbarTolerancePx ?? b.ScrollbarTolerancePx,
+            ShrinkRatioForReview = ShrinkRatioForReview ?? b.ShrinkRatioForReview,
+        };
+    }
 }
 
 /// <summary>Languages to validate, read from languages.json. Adding a language is a configuration change only.</summary>
