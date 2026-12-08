@@ -105,6 +105,58 @@ public sealed class AuthenticationUnitTests
         Assert.That(stub.Calls, Is.EqualTo(1));
     }
 
+    [TestCase(true, true, false, 5, 5, 0, "COMPLETE")]
+    [TestCase(true, false, false, 5, 0, 0, "FAILED")]
+    [TestCase(true, true, false, 5, 4, 0, "FAILED")]
+    [TestCase(true, true, false, 5, 5, 1, "FAILED")]
+    [TestCase(true, true, true, 5, 5, 0, "FAILED")]
+    [TestCase(true, true, false, 0, 0, 0, "FAILED")]
+    [TestCase(false, false, false, 5, 0, 0, "REVIEW")]
+    [TestCase(false, true, false, 5, 4, 0, "REVIEW")]
+    public void CoveragePolicy(bool required, bool configured, bool requestFailed,
+        int requested, int translated, int errors, string expected)
+    {
+        Assert.That(TranslationService.CoverageStatus(required, configured, requestFailed,
+            requested, translated, errors), Is.EqualTo(expected));
+    }
+
+    [TestCase("not-json")]
+    [TestCase("[]")]
+    [TestCase("[{\"translations\":[{\"text\":\"Help\",\"to\":\"en\"}]}]")]
+    [TestCase("[{\"translations\":[{\"text\":\"\",\"to\":\"de\"}]}]")]
+    public async Task InvalidSuccessfulResponseFailsPreflightSafely(string body)
+    {
+        var stub = new StubHandler((_, _) => Reply(200, body));
+        using var client = new HttpClient(stub);
+        var service = new TranslationService(client, FakeKey, "region");
+        Assert.That(await service.PreflightAsync(), Is.False);
+        Assert.That(service.Errors.Single(), Is.EqualTo("Batch of 1 strings failed: invalid translation response."));
+    }
+
+    [Test]
+    public async Task MalformedSecondBatchPreservesFirstBatch()
+    {
+        var good = System.Text.Json.JsonSerializer.Serialize(Enumerable.Range(0, 50)
+            .Select(i => new { translations = new[] { new { text = "Hilfe " + i, to = "de" } } }));
+        var stub = new StubHandler((_, call) => call == 1 ? Reply(200, good) : Reply(200, FakeKey));
+        using var client = new HttpClient(stub);
+        var service = new TranslationService(client, FakeKey, "region");
+        var result = await service.TranslateAllAsync(Enumerable.Range(0, 51).Select(i => "source " + i));
+        Assert.That(result, Has.Count.EqualTo(50));
+        Assert.That(service.Errors.Single(), Does.Not.Contain(FakeKey));
+    }
+
+    [Test]
+    public async Task RetryExhaustionIsBounded()
+    {
+        var stub = new StubHandler((_, _) => Reply(503));
+        using var client = new HttpClient(stub);
+        var service = new TranslationService(client, FakeKey, "region", delay: (_, _) => Task.CompletedTask);
+        Assert.That(await service.PreflightAsync(), Is.False);
+        Assert.That(stub.Calls, Is.EqualTo(3));
+        Assert.That(service.Errors.Single(), Does.Contain("503"));
+    }
+
     [TestCase(401, "ACCESS_RESTRICTED_REVIEW")]
     [TestCase(403, "ACCESS_RESTRICTED_REVIEW")]
     [TestCase(429, "RATE_LIMIT_REVIEW")]
@@ -134,6 +186,7 @@ public sealed class AzureAuthenticationPreflightTests
         if (!TranslationService.IsRequired) Assert.Ignore("Set REQUIRE_AZURE_TRANSLATION=true to run the live preflight.");
         var service = new TranslationService();
         Assert.That(await service.PreflightAsync(), Is.True,
-            "Azure Translator preflight failed. Check the configured key, region, network and quota.");
+            "Azure Translator preflight failed. Check the configured key, region, network and quota. " +
+            string.Join("; ", service.Errors));
     }
 }

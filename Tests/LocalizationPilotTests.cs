@@ -269,10 +269,9 @@ public sealed class LocalizationPilotTests
                 AttachText(TranslationSection, "Translator batch errors", string.Join("\n", translator.Errors));
         }
         int translatedCount = translated.Count(x => !string.IsNullOrWhiteSpace(x.Value));
-        bool complete = translator.IsConfigured && !translatorException && translator.Errors.Count == 0
-            && englishStrings.Count > 0 && translatedCount == englishStrings.Count;
-        string coverageStatus = complete ? "COMPLETE" : TranslationService.IsRequired ? "FAILED" : "REVIEW";
-        AddCheck(TranslationSection, "Azure machine-translation coverage", TranslationService.IsRequired && !complete,
+        string coverageStatus = TranslationService.CoverageStatus(TranslationService.IsRequired,
+            translator.IsConfigured, translatorException, englishStrings.Count, translatedCount, translator.Errors.Count);
+        AddCheck(TranslationSection, "Azure machine-translation coverage", coverageStatus == "FAILED",
             $"{coverageStatus}: {translatedCount}/{englishStrings.Count} strings; configured={translator.IsConfigured}; batch errors={translator.Errors.Count}");
         SaveJson(TranslationSection, "Azure translation coverage", "azure-translation-coverage.json", new
         {

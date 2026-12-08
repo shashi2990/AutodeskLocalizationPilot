@@ -45,10 +45,14 @@ public sealed class TranslationService
 
     public async Task<bool> PreflightAsync(CancellationToken cancellationToken = default)
     {
-        if (!IsConfigured) return false;
-        var probe = new TranslationService(client, apiKey, region, to, from, delay);
-        var result = await probe.TranslateAllAsync(new[] { "Help" }, cancellationToken);
-        return probe.Errors.Count == 0 && result.TryGetValue("Help", out var value)
+        Errors.Clear();
+        if (!IsConfigured)
+        {
+            Errors.Add("Azure Translator configuration is missing.");
+            return false;
+        }
+        var result = await TranslateAllAsync(new[] { "Help" }, cancellationToken);
+        return Errors.Count == 0 && result.TryGetValue("Help", out var value)
             && !string.IsNullOrWhiteSpace(value);
     }
 
@@ -101,29 +105,33 @@ public sealed class TranslationService
                 continue;
             }
 
-            using var document = JsonDocument.Parse(
-                await response.Content.ReadAsStringAsync(cancellationToken));
-
-            var translatedItems =
-                document.RootElement.EnumerateArray().ToList();
-
-            if (translatedItems.Count != batch.Length)
-                throw new InvalidOperationException(
-                    "Translator response count does not " +
-                    "match the requested string count.");
-
-            for (int i = 0; i < batch.Length; i++)
+            // Parse atomically: a malformed response cannot discard earlier successful batches
+            // or leave partially accepted results from this batch.
+            try
             {
-                var translations = translatedItems[i]
-                    .GetProperty("translations")
-                    .EnumerateArray();
+                using var document = JsonDocument.Parse(
+                    await response.Content.ReadAsStringAsync(cancellationToken));
+                var items = document.RootElement.EnumerateArray().ToArray();
+                if (items.Length != batch.Length)
+                    throw new InvalidOperationException("Unexpected translation count.");
 
-                var german = translations
-                    .First()
-                    .GetProperty("text")
-                    .GetString() ?? "";
+                var values = new string[batch.Length];
+                for (int i = 0; i < items.Length; i++)
+                {
+                    var translation = items[i].GetProperty("translations").EnumerateArray()
+                        .First(x => string.Equals(x.GetProperty("to").GetString(), to,
+                            StringComparison.OrdinalIgnoreCase));
+                    values[i] = translation.GetProperty("text").GetString() ?? "";
+                    if (string.IsNullOrWhiteSpace(values[i]))
+                        throw new InvalidOperationException("Empty translation.");
+                }
 
-                results[batch[i]] = german;
+                for (int i = 0; i < batch.Length; i++)
+                    results[batch[i]] = values[i];
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)
+            {
+                Errors.Add($"Batch of {batch.Length} strings failed: invalid translation response.");
             }
         }
 
@@ -168,6 +176,11 @@ public sealed class TranslationService
         }
         return null;
     }
+
+    internal static string CoverageStatus(bool required, bool configured, bool requestFailed,
+        int requested, int translated, int errors) =>
+        configured && !requestFailed && requested > 0 && translated == requested && errors == 0
+            ? "COMPLETE" : required ? "FAILED" : "REVIEW";
 
     internal const int MaxItemsPerRequest = 50;
     internal const int MaxCharactersPerRequest = 40_000;
