@@ -253,16 +253,32 @@ public sealed class LocalizationPilotTests
             .Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().ToList();
         var translator = new TranslationService(target.TranslatorCode, source.TranslatorCode);
         var translated = new Dictionary<string, string>();
+        bool translatorException = false;
         if (!translator.IsConfigured)
             AttachText(TranslationSection, "Translator not configured",
-                "AZURE_TRANSLATOR_KEY / AZURE_TRANSLATOR_REGION not set; translation results are review-only.");
+                "AZURE_TRANSLATOR_KEY / AZURE_TRANSLATOR_REGION not set; translation results are review-only unless required.");
         else
         {
             try { translated = await translator.TranslateAllAsync(englishStrings); }
-            catch (Exception ex) { AttachText(TranslationSection, "Translator error", ex.ToString()); }
+            catch (Exception)
+            {
+                translatorException = true;
+                AttachText(TranslationSection, "Translator error", "Translation request or response processing failed; see sanitized coverage status.");
+            }
             if (translator.Errors.Count > 0)
                 AttachText(TranslationSection, "Translator batch errors", string.Join("\n", translator.Errors));
         }
+        int translatedCount = translated.Count(x => !string.IsNullOrWhiteSpace(x.Value));
+        bool complete = translator.IsConfigured && !translatorException && translator.Errors.Count == 0
+            && englishStrings.Count > 0 && translatedCount == englishStrings.Count;
+        string coverageStatus = complete ? "COMPLETE" : TranslationService.IsRequired ? "FAILED" : "REVIEW";
+        AddCheck(TranslationSection, "Azure machine-translation coverage", TranslationService.IsRequired && !complete,
+            $"{coverageStatus}: {translatedCount}/{englishStrings.Count} strings; configured={translator.IsConfigured}; batch errors={translator.Errors.Count}");
+        SaveJson(TranslationSection, "Azure translation coverage", "azure-translation-coverage.json", new
+        {
+            Status = coverageStatus, Required = TranslationService.IsRequired, Configured = translator.IsConfigured,
+            Requested = englishStrings.Count, Translated = translatedCount, Errors = translator.Errors.Count
+        });
         SaveJson(TranslationSection, $"Generated {target.Name} translations", $"generated-translations-{target.Culture}.json", translated);
 
         // ---------------- Target language ----------------

@@ -1,0 +1,61 @@
+name: Localization CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet restore
+      - run: dotnet test --no-restore --filter "TestCategory!=Live" --logger trx
+
+  live:
+    if: github.event_name == 'workflow_dispatch'
+    needs: unit
+    runs-on: windows-latest
+    timeout-minutes: 180
+    environment: localization-ci
+    env:
+      HEADLESS: 'true'
+      LANGUAGES: DEU,ITA
+      TOPIC_PAGE_LIMIT: '25'
+      REQUIRE_AZURE_TRANSLATION: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet restore
+      - run: dotnet build --no-restore
+      - name: Azure authentication preflight
+        env:
+          AZURE_TRANSLATOR_KEY: ${{ secrets.AZURE_TRANSLATOR_KEY }}
+          AZURE_TRANSLATOR_REGION: ${{ vars.AZURE_TRANSLATOR_REGION }}
+        run: dotnet test --no-build --filter "TestCategory=AzurePreflight" --logger trx
+      - name: Localization sample
+        env:
+          AZURE_TRANSLATOR_KEY: ${{ secrets.AZURE_TRANSLATOR_KEY }}
+          AZURE_TRANSLATOR_REGION: ${{ vars.AZURE_TRANSLATOR_REGION }}
+        run: dotnet test --no-build --filter "TestCategory=Live&TestCategory!=AzurePreflight" --logger trx
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: localization-results
+          path: |
+            **/TestResults/**/*.trx
+            **/azure-translation-coverage.json
+          retention-days: 14

@@ -100,3 +100,7 @@ Baseline matching uses positional DOM paths. If the German page inserts an eleme
 - `translation-summary.json` groups approved strings into **Matched** (`APPROVED_MATCH`), **Incorrect** (`INCORRECT_TRANSLATION`) and **Missing** (`MISSING_TRANSLATION`, plus `APPROVED_NOT_FOUND_REVIEW`). Missing/Incorrect fail `Translation_Review` only when `ApprovedTranslationsReviewed` is `true`.
 - With `ExpectedScript` set, a string with no character in that script counts as untranslated (review for non-approved strings and link texts; `Pages_Translation_Review` lists pages without it).
 - `TEXT_MUCH_SHORTER` (only when `Layout.ShrinkRatioForReview` is set): inline text far narrower than English. Review only, never fails.
+
+### Azure translation access
+
+Machine translation is optional unless REQUIRE_AZURE_TRANSLATION=true. In required mode, missing credentials, authentication errors, exhausted retries or incomplete homepage translation coverage fail the Translation_Review section. The manual CI workflow runs a separate live preflight before the browser. Approved linguist-reference checks remain unchanged. HTTP 401/403 hyperlink results are ACCESS_RESTRICTED_REVIEW; 429 results are RATE_LIMIT_REVIEW. These are not automatically retried through a browser or counted as confirmed localization defects.

@@ -5,3 +5,14 @@ obj/
 allure-results/
 allure-report/
 TestResults/
+
+# Local secrets and captured content
+.env
+.env.*
+!.env.example
+secrets.json
+appsettings.Local.json
+*.pfx
+*.pem
+*.key
+LocalizationArtifacts/

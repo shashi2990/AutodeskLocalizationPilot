@@ -56,7 +56,7 @@ public static class HyperlinkAudit
         var byResource = allUrls.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.Ordinal)
             .GroupBy(WithoutFragment, StringComparer.Ordinal).ToList();
         var urls = byResource.Select(g => g.Key).ToList();
-        using var handler = new HttpClientHandler { AllowAutoRedirect = true, MaxAutomaticRedirections = 8 };
+        using var handler = new HttpClientHandler { AllowAutoRedirect = true, MaxAutomaticRedirections = 8, UseCookies = false };
         using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(timeoutSeconds) };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("AutodeskLocalizationPilot/1.0");
         using var gate = new SemaphoreSlim(maxConcurrency);
@@ -106,7 +106,7 @@ public static class HyperlinkAudit
             if (code is >= 200 and < 400)
                 return new(url, "PASS", code, final, final != url ? "Redirected successfully" : "HTTP success");
             if (code is 401 or 403 or 429)
-                return new(url, "SKIP", code, final, "Access restricted or rate-limited; verify in browser");
+                return new(url, "SKIP", code, final, "Access restricted or rate-limited; authorized/manual verification required");
             return new(url, "FAIL", code, final, $"HTTP {code}");
         }
         catch (TaskCanceledException) { return new(url, "SKIP", null, "", "Timeout; browser verification required"); }
@@ -160,8 +160,13 @@ public static class HyperlinkAudit
             }
             else if (eStatus == "SKIP" || tStatus == "SKIP")
             {
-                status = "SKIP"; category = "INCONCLUSIVE";
-                reason = "One or both endpoints require browser/manual verification";
+                bool restricted = ec?.HttpStatus is 401 or 403 || tc?.HttpStatus is 401 or 403;
+                bool throttled = ec?.HttpStatus == 429 || tc?.HttpStatus == 429;
+                status = "SKIP";
+                category = restricted ? "ACCESS_RESTRICTED_REVIEW" : throttled ? "RATE_LIMIT_REVIEW" : "INCONCLUSIVE";
+                reason = restricted ? "One or both endpoints require authorized verification"
+                    : throttled ? "Rate-limited endpoint; retry in an approved later run"
+                    : "One or both endpoints require browser/manual verification";
             }
             else if (eStatus == "FAIL")
             {

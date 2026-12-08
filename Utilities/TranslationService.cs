@@ -12,20 +12,45 @@ public sealed class TranslationService
 
     /// <param name="to">Azure Translator language code of the target, e.g. "de" or "it".</param>
     public TranslationService(string to = "de", string from = "en")
+        : this(SharedClient, Environment.GetEnvironmentVariable("AZURE_TRANSLATOR_KEY"),
+            Environment.GetEnvironmentVariable("AZURE_TRANSLATOR_REGION"), to, from)
     {
-        this.to = to;
-        this.from = from;
     }
 
-    private static readonly HttpClient Client = new();
+    // A subscription key must never follow a redirect to another host.
+    private static readonly HttpClient SharedClient = new(
+        new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
+        { Timeout = TimeSpan.FromSeconds(30) };
 
-    private readonly string? apiKey =
-        Environment.GetEnvironmentVariable(
-            "AZURE_TRANSLATOR_KEY");
+    private readonly HttpClient client;
+    private readonly string? apiKey;
+    private readonly string? region;
+    private readonly Func<TimeSpan, CancellationToken, Task> delay;
 
-    private readonly string? region =
-        Environment.GetEnvironmentVariable(
-            "AZURE_TRANSLATOR_REGION");
+    internal TranslationService(HttpClient client, string? apiKey, string? region,
+        string to = "de", string from = "en",
+        Func<TimeSpan, CancellationToken, Task>? delay = null)
+    {
+        this.client = client;
+        this.apiKey = apiKey;
+        this.region = region;
+        this.to = to;
+        this.from = from;
+        this.delay = delay ?? ((duration, cancellation) => Task.Delay(duration, cancellation));
+    }
+
+    public static bool IsRequired => string.Equals(
+        Environment.GetEnvironmentVariable("REQUIRE_AZURE_TRANSLATION"),
+        "true", StringComparison.OrdinalIgnoreCase);
+
+    public async Task<bool> PreflightAsync(CancellationToken cancellationToken = default)
+    {
+        if (!IsConfigured) return false;
+        var probe = new TranslationService(client, apiKey, region, to, from, delay);
+        var result = await probe.TranslateAllAsync(new[] { "Help" }, cancellationToken);
+        return probe.Errors.Count == 0 && result.TryGetValue("Help", out var value)
+            && !string.IsNullOrWhiteSpace(value);
+    }
 
     /// <summary>Batches that failed without stopping the whole translation run.</summary>
     public List<string> Errors { get; } = new();
@@ -35,8 +60,9 @@ public sealed class TranslationService
         !string.IsNullOrWhiteSpace(region);
 
     public async Task<Dictionary<string, string>>
-        TranslateAllAsync(IEnumerable<string> strings)
+        TranslateAllAsync(IEnumerable<string> strings, CancellationToken cancellationToken = default)
     {
+        Errors.Clear();
         var results = new Dictionary<string, string>();
 
         if (!IsConfigured)
@@ -58,49 +84,25 @@ public sealed class TranslationService
                 .Select(text => new { Text = text })
                 .ToArray();
 
-            using var request = new HttpRequestMessage(
-                HttpMethod.Post,
-                "https://api.cognitive.microsofttranslator.com/" +
-                $"translate?api-version=3.0&from={Uri.EscapeDataString(from)}&to={Uri.EscapeDataString(to)}");
-
-            request.Headers.Add(
-                "Ocp-Apim-Subscription-Key", apiKey);
-
-            request.Headers.Add(
-                "Ocp-Apim-Subscription-Region", region);
-
-            request.Content =
-                JsonContent.Create(requestBody);
-
-            HttpResponseMessage response;
-            try
+            HttpResponseMessage? response = await SendBatchAsync(requestBody, cancellationToken);
+            if (response is null)
             {
-                response = await Client.SendAsync(request);
-            }
-            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
-            {
-                // Network trouble is likely to hit every later batch: keep what we have.
-                Errors.Add($"Translation stopped after {results.Count} strings: {ex.Message}");
+                Errors.Add($"Translation stopped after {results.Count} strings: network failure or timeout.");
                 break;
             }
             using var _ = response;
 
             if (!response.IsSuccessStatusCode)
             {
-                // Auth and quota problems affect every batch: stop, but keep earlier batches.
-                if ((int)response.StatusCode is 401 or 403 or 429)
-                {
-                    Errors.Add($"Translation stopped after {results.Count} strings: HTTP {(int)response.StatusCode}");
-                    break;
-                }
-                // Anything else (e.g. 400 for an oversized batch) only loses this batch.
-                Errors.Add($"Batch of {batch.Length} strings failed: HTTP {(int)response.StatusCode} " +
-                    await response.Content.ReadAsStringAsync());
+                int code = (int)response.StatusCode;
+                // Never put an untrusted response body or raw exception in Allure.
+                Errors.Add($"Batch of {batch.Length} strings failed: HTTP {code}.");
+                if (code is 401 or 403 or 429 || code is >= 300 and < 400) break;
                 continue;
             }
 
             using var document = JsonDocument.Parse(
-                await response.Content.ReadAsStringAsync());
+                await response.Content.ReadAsStringAsync(cancellationToken));
 
             var translatedItems =
                 document.RootElement.EnumerateArray().ToList();
@@ -126,6 +128,45 @@ public sealed class TranslationService
         }
 
         return results;
+    }
+
+    private async Task<HttpResponseMessage?> SendBatchAsync(object body, CancellationToken cancellationToken)
+    {
+        const int maxAttempts = 3;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            using var request = new HttpRequestMessage(HttpMethod.Post,
+                "https://api.cognitive.microsofttranslator.com/" +
+                $"translate?api-version=3.0&from={Uri.EscapeDataString(from)}&to={Uri.EscapeDataString(to)}");
+            request.Headers.Add("Ocp-Apim-Subscription-Key", apiKey);
+            request.Headers.Add("Ocp-Apim-Subscription-Region", region);
+            request.Content = JsonContent.Create(body);
+            TimeSpan wait = TimeSpan.FromSeconds(Math.Pow(2, attempt - 1));
+            try
+            {
+                var response = await client.SendAsync(request, cancellationToken);
+                int code = (int)response.StatusCode;
+                if (attempt == maxAttempts || code is not (429 or 500 or 502 or 503 or 504))
+                    return response;
+                var retryAfter = response.Headers.RetryAfter;
+                var requested = retryAfter?.Delta ??
+                    (retryAfter?.Date is { } date ? date - DateTimeOffset.UtcNow : TimeSpan.Zero);
+                if (requested > TimeSpan.FromSeconds(30)) return response; // avoid retrying before the server's window
+                if (requested > wait) wait = requested;
+                response.Dispose();
+            }
+            catch (HttpRequestException)
+            {
+                if (attempt == maxAttempts) return null;
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                if (attempt == maxAttempts) return null;
+            }
+            await delay(wait, cancellationToken);
+        }
+        return null;
     }
 
     internal const int MaxItemsPerRequest = 50;
