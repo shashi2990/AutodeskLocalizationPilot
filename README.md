@@ -114,3 +114,7 @@ The PageAudit snapshot now includes `kind`, `key`, `navigationId`, and `href` fo
 Run `dotnet build` and `dotnet test --logger "console;verbosity=detailed"`. Inspect `english.json` / `german.json` for `navigationCount`, then inspect `translation-results.json` for `EXTRACTION_MISSING_REVIEW`. A missing value can still be legitimate when a branch is lazy-loaded and not present in the DOM at capture time; ensure navigation expansion is completed before capture if needed. Frame content is not traversed.
 
 Not compiled or tested against the live Autodesk website in this environment.
+
+## Azure Translator authentication and CI
+
+See [AUTHENTICATION.md](AUTHENTICATION.md) for secure configuration, the required/optional policy, preflight, retries, and CI usage. Never put real keys in commands committed to Git, source files, or reports.
