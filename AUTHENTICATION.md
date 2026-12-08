@@ -27,3 +27,7 @@ Azure errors report status codes instead of raw response bodies or exceptions. T
     dotnet test --filter "TestCategory=Live&TestCategory!=AzurePreflight"
 
 The preflight test is skipped unless required mode is enabled. The manual workflow runs a 25-topic sample, not full-crawl certification. Full coverage requires TOPIC_PAGE_LIMIT=all and a suitable execution budget.
+
+## Response integrity and CI evidence
+
+Successful HTTP status alone is insufficient. A translation batch must contain the expected number of nonempty translations in the requested language. Invalid responses are reported without raw bodies, and earlier successful batches are retained. The preflight exposes only sanitized diagnostic messages. Unit, preflight and live test TRX results have separate names to avoid overwrites; unit results are uploaded even when the test step fails. The coverage policy is exercised in browser-free tests.
