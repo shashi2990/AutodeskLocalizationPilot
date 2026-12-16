@@ -173,10 +173,11 @@ public static class HyperlinkAudit
                 status = "FAIL"; category = "SOURCE_LINK_ISSUE";
                 reason = "English link failed; target link works";
             }
-            else if (LocaleMismatch(en.Href, de!.Href, sourceLocale, targetLocale))
+            else if (LocaleMismatch(en.Href, de!.Href, sourceLocale, targetLocale) ||
+                     (tc != null && LocaleMismatch(en.Href, tc.FinalUrl, sourceLocale, targetLocale)))
             {
                 status = "FAIL"; category = "LOCALIZATION_WRONG_LOCALE";
-                reason = "Target-language link still points to the source-language locale";
+                reason = "Target-language link points or redirects to the source-language locale";
             }
             else if (!DestinationMatches(en.Href, de!.Href, sourceLocale, targetLocale))
             {
