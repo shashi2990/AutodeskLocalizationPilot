@@ -19,16 +19,32 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-      - run: dotnet restore
-      - run: dotnet test --no-restore --filter "TestCategory!=Live" --logger "trx;LogFileName=unit.trx"
-      - uses: actions/upload-artifact@v4
+      - name: Restore dependencies
+        id: restore
+        run: dotnet restore
+      - name: Run localization unit tests
+        id: tests
+        run: dotnet test --no-restore --filter "TestCategory!=Live" --results-directory ci-results --logger "trx;LogFileName=unit.trx"
+      - name: Publish CI report
         if: always()
+        run: >-
+          python ci/report_results.py --scope "Localization offline NUnit unit tests"
+          --check "Restore=${{ steps.restore.outcome }}"
+          --check "Unit tests=${{ steps.tests.outcome }}"
+          --trx "ci-results/unit.trx"
+      - name: Upload CI results
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
           name: unit-test-results
-          path: '**/TestResults/**/*.trx'
+          path: |
+            ci-results/
           if-no-files-found: warn
           retention-days: 14
 
@@ -47,26 +63,40 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
       - run: dotnet restore
       - run: dotnet build --no-restore
       - name: Azure authentication preflight
+        id: preflight
         env:
           AZURE_TRANSLATOR_KEY: ${{ secrets.AZURE_TRANSLATOR_KEY }}
           AZURE_TRANSLATOR_REGION: ${{ vars.AZURE_TRANSLATOR_REGION }}
-        run: dotnet test --no-build --filter "TestCategory=AzurePreflight" --logger "trx;LogFileName=preflight.trx"
+        run: dotnet test --no-build --filter "TestCategory=AzurePreflight" --results-directory ci-results --logger "trx;LogFileName=preflight.trx"
       - name: Localization sample
+        id: live_tests
         env:
           AZURE_TRANSLATOR_KEY: ${{ secrets.AZURE_TRANSLATOR_KEY }}
           AZURE_TRANSLATOR_REGION: ${{ vars.AZURE_TRANSLATOR_REGION }}
-        run: dotnet test --no-build --filter "TestCategory=Live&TestCategory!=AzurePreflight" --logger "trx;LogFileName=localization.trx"
-      - uses: actions/upload-artifact@v4
+        run: dotnet test --no-build --filter "TestCategory=Live&TestCategory!=AzurePreflight" --results-directory ci-results --logger "trx;LogFileName=localization.trx"
+      - name: Publish CI report
         if: always()
+        run: >-
+          python ci/report_results.py --scope "Authorized live localization sample (manual run on master)"
+          --check "Azure authentication=${{ steps.preflight.outcome }}"
+          --check "Localization live tests=${{ steps.live_tests.outcome }}"
+          --trx "ci-results/preflight.trx" --trx "ci-results/localization.trx"
+      - name: Upload CI results
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
           name: localization-results
           path: |
-            **/TestResults/**/*.trx
+            ci-results/
             **/azure-translation-coverage.json
+          if-no-files-found: warn
           retention-days: 14
